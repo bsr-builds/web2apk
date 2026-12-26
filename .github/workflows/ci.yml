@@ -1,8 +1,8 @@
-name: Build Website APK
+name: Build OSR Native APK
 
 on:
   push:
-    branches: ["**"]
+    branches: ["build/osr-native"]
   pull_request:
   workflow_dispatch:
 
@@ -13,11 +13,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      WEB_URL: ${{ vars.WEB_URL || '' }}
-      APP_NAME: ${{ vars.APP_NAME || '' }}
-      PACKAGE_NAME: ${{ vars.PACKAGE_NAME || '' }}
-      VERSION_NAME: ${{ vars.VERSION_NAME || '' }}
-      VERSION_CODE: ${{ vars.VERSION_CODE || '' }}
+      WEB_URL: "https://osr-qjr7.onrender.com/"
+      APP_NAME: "OSR"
+      PACKAGE_NAME: "com.osr.app"
+      VERSION_NAME: "1.0.0"
+      VERSION_CODE: "1"
       MIN_SDK: ${{ vars.MIN_SDK || '' }}
       TARGET_SDK: ${{ vars.TARGET_SDK || '' }}
       ORIENTATION: ${{ vars.ORIENTATION || '' }}
@@ -389,7 +389,7 @@ jobs:
         if: success() && hashFiles('dist/*.apk') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: website-to-apk
+          name: osr-native-ci-test
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -398,7 +398,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: website-to-apk-build-logs
+          name: osr-native-build-logs
           path: |
             build-logs/**
             diagnostics.tar.gz
