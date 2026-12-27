@@ -156,6 +156,16 @@ private class OsrApi(private val activity: Activity) {
 class MainActivity: Activity() {
     private lateinit var api:OsrApi
     private val executor=Executors.newSingleThreadExecutor()
+    private val updatesExecutor=Executors.newSingleThreadExecutor()
+    private lateinit var updater:OsrUpdate
+    private var updateRelease:OsrUpdate.Release?=null
+    private var checkingUpdate=false
+    private var downloadingUpdate=false
+    private var updateChecked=false
+    private var updateStatus="Check for a new version"
+    private var updateButton:Button?=null
+    private var updateText:TextView?=null
+    private var updateProgress:ProgressBar?=null
     private val navy=Color.rgb(11,23,43);private val ink=Color.rgb(15,23,42)
     private val accent=0xff955f08.toInt();private val muted=Color.rgb(100,116,139)
     private val gold=0xffa66b08.toInt();private val goldLight=0xfff4cf75.toInt();private val goldBg=0xfffff7df.toInt()
@@ -282,7 +292,7 @@ class MainActivity: Activity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor=navy;window.navigationBarColor=navy
-        api=OsrApi(this)
+        api=OsrApi(this);updater=OsrUpdate(this)
         showLogin()
     }
     private fun setRoot():LinearLayout {
@@ -358,6 +368,55 @@ class MainActivity: Activity() {
         update(false)
         return LoginField(container,input,feedback,{update(it)})
     }
+    private fun renderUpdateControls(){
+        if(loggedIn||isDestroyed)return
+        updateText?.text="Installed v"+updater.currentVersion()+" · "+updateStatus
+        updateButton?.apply{
+            text=when{checkingUpdate->"Checking…";downloadingUpdate->"Downloading / verifying…";updateRelease!=null->"Install v"+updateRelease!!.version;else->"Check for updates"}
+            isEnabled=!checkingUpdate&&!downloadingUpdate
+        }
+        updateProgress?.visibility=if(downloadingUpdate)View.VISIBLE else View.GONE
+    }
+    private fun checkUpdate(){
+        if(checkingUpdate||downloadingUpdate)return
+        checkingUpdate=true;updateStatus="Checking GitHub…";renderUpdateControls()
+        updatesExecutor.execute{
+            val result=runCatching{updater.check()}
+            runOnUiThread{if(!isDestroyed){
+                checkingUpdate=false;updateChecked=true
+                result.onSuccess{updateRelease=it;updateStatus=if(it==null)"Up to date" else "New version "+it.version+" available"}
+                    .onFailure{updateStatus="Check failed. Tap to retry."}
+                renderUpdateControls()
+            }}
+        }
+    }
+    private fun installUpdate(){
+        val release=updateRelease?:return checkUpdate()
+        if(downloadingUpdate||checkingUpdate)return
+        downloadingUpdate=true;updateProgress?.progress=0;updateStatus="Downloading official APK…";renderUpdateControls()
+        updatesExecutor.execute{
+            val result=runCatching{updater.download(release){percent->runOnUiThread{if(!isDestroyed&&!loggedIn){updateProgress?.progress=percent;updateStatus=if(percent==100)"Verifying signed APK…" else "Downloading $percent%";renderUpdateControls()}}}}
+            runOnUiThread{if(!isDestroyed){
+                downloadingUpdate=false
+                result.onSuccess{
+                    updateStatus="Verified. Ready to install."
+                    if(!loggedIn)runCatching{if(!updater.install(this)){updateStatus="Allow Install unknown apps, then tap Install again."}}.onFailure{updateStatus="Could not open Android installer. Tap to retry."}
+                }.onFailure{updateStatus=it.message?.take(110)?:"Update failed. Tap to retry."}
+                renderUpdateControls()
+            }}
+        }
+    }
+    private fun addLoginUpdater(panel:LinearLayout){
+        val card=column().apply{background=panelBg(9);setPadding(dp(10),dp(10),dp(10),dp(10))}
+        updateText=txt("",12f,muted).apply{gravity=Gravity.CENTER};card.addView(updateText)
+        space(card,6)
+        updateButton=button("Check for updates",false).apply{withIcon("refresh",gold,16);setOnClickListener{if(updateRelease!=null)installUpdate() else checkUpdate()}}
+        card.addView(updateButton,LinearLayout.LayoutParams(-1,dp(44)))
+        updateProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progressTintList=android.content.res.ColorStateList.valueOf(accent);visibility=View.GONE}
+        card.addView(updateProgress,LinearLayout.LayoutParams(-1,dp(5)).apply{topMargin=dp(6)})
+        panel.addView(card);renderUpdateControls()
+        if(!updateChecked&&!checkingUpdate)checkUpdate()
+    }
     private fun showLogin(){
         loggedIn=false;ready=false;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
@@ -410,6 +469,7 @@ class MainActivity: Activity() {
         panel.addView(sign,LinearLayout.LayoutParams(-1,dp(44)))
         val status=loginText("",12f,red).apply{visibility=View.GONE}
         panel.addView(status)
+        space(panel,12);addLoginUpdater(panel)
         space(panel,20)
         // Website's blue security information panel, including the full inactivity notice.
         val notice=row().apply{
@@ -699,11 +759,10 @@ class MainActivity: Activity() {
                 series.forEachIndexed{i,ds->val a=ds.optJSONArray("data")?:JSONArray();val total=(0 until a.length()).sumOf{a.optDouble(it,0.0)}
                     val line=row();line.addView(txt("●",12f,DashboardChart.palette[i%DashboardChart.palette.size]),LinearLayout.LayoutParams(dp(20),-2));line.addView(txt(ds.optString("label"),12f,muted),LinearLayout.LayoutParams(0,-2,1f));line.addView(txt(money(total),12f,ink,true));surface.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
                 }
-                if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View data",false).apply{setOnClickListener{
-                    val values=(0 until labels.length()).map{j->labels.optString(j)+"\n"+series.joinToString("\n"){it.optString("label")+": "+money(it.optJSONArray("data")?.optDouble(j,0.0)?:0.0)}}.toTypedArray()
-                    AlertDialog.Builder(this@MainActivity).setTitle(data.optString("title")).setItems(values){_,_->}.setPositiveButton("Close",null).show()
-                }})
             }
+            if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View data",false).apply{setOnClickListener{
+                showChartData(data.optString("title"),labels,series)
+            }})
         }
         if(data.optString("type")=="cashback"){
             val periods=data.optJSONObject("periods")?:JSONObject()
@@ -717,6 +776,33 @@ class MainActivity: Activity() {
             list.onItemSelectedListener=listener;card.onItemSelectedListener=listener;refreshChart()
         }else render(data)
         return box
+    }
+    private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>){
+        val dialog=android.app.Dialog(this)
+        val shell=column().apply{background=rounded(white,14);clipToOutline=true}
+        val close=button("×",false).apply{contentDescription="Close";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
+        val header=sectionHeader(title+" · View Data","trend")
+        header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
+        val content=column().apply{setPadding(dp(12),dp(10),dp(12),dp(12))}
+        content.addView(txt(labels.length().toString()+" rows · "+series.size+" series",12f,muted));space(content,8)
+        val table=column().apply{background=panelBg();clipToOutline=true}
+        val horizontal=HorizontalScrollView(this).apply{isFillViewport=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
+        val heading=row().apply{setBackgroundColor(goldBg)}
+        heading.addView(centered("Period / Category",12f,accent,true),LinearLayout.LayoutParams(dp(148),dp(44)))
+        series.forEach{heading.addView(centered(it.optString("label"),12f,accent,true),LinearLayout.LayoutParams(dp(145),dp(44)))}
+        table.addView(heading)
+        for(i in 0 until labels.length()){
+            val r=row().apply{setBackgroundColor(if(i%2==0)white else bg)}
+            r.addView(txt(labels.optString(i),13f,ink,true).apply{setPadding(dp(10),dp(8),dp(8),dp(8))},LinearLayout.LayoutParams(dp(148),-2))
+            series.forEach{ds->val v=ds.optJSONArray("data")?.optDouble(i,0.0)?:0.0;r.addView(txt(money(v),13f,if(v<0)red else ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(8),dp(10),dp(8))},LinearLayout.LayoutParams(dp(145),-2))}
+            table.addView(r,LinearLayout.LayoutParams(-1,-2));table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        }
+        content.addView(horizontal);val scroll=ScrollView(this).apply{addView(content)}
+        shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val footer=row().apply{gravity=Gravity.END;setPadding(dp(12),dp(10),dp(12),dp(10))}
+        footer.addView(button("Close").apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(dp(100),dp(44)));shell.addView(footer)
+        dialog.setContentView(shell);dialog.show();dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(680)),minOf((resources.displayMetrics.heightPixels*0.8).toInt(),dp(640)))
     }
     private fun renderCashAnalytics(data:List<JSONObject>){
         analyticsBox.removeAllViews()
@@ -732,7 +818,7 @@ class MainActivity: Activity() {
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
-        body.addView(scroll);val pager=row();pager.addView(txt(if(data.isEmpty())"0 entries" else "${start+1}–$end of ${data.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}});pager.addView(button("›",false).apply{isEnabled=end<data.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}});body.addView(pager)
+        body.addView(scroll);val pager=row();pager.addView(txt(if(data.isEmpty())"0 entries" else "${start+1}–$end of ${data.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{contentDescription="Previous page";isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)));pager.addView(button("›",false).apply{contentDescription="Next page";isEnabled=end<data.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)).apply{leftMargin=dp(6)});body.addView(pager)
         analyticsBox.addView(box);space(analyticsBox,12)
     }
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
@@ -801,90 +887,229 @@ class MainActivity: Activity() {
         executor.execute{
             try{
                 val detail=if(key==null)JSONObject() else api.detail(section,key)
-                val banks=if(section.key=="cash_deposits")api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
+                val banks=if(section.key in setOf("cash_deposits","bill_payments"))api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
                 val cards=if(section.key=="bill_payments")api.list(sections.first{it.key=="credit_cards"}) else emptyList()
                 runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards)}}
             }catch(e:Exception){runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}}}
         }
     }
     private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>){
-        val box=column().apply{setPadding(dp(18),dp(10),dp(18),dp(18))}
+        val box=column().apply{setPadding(dp(16),dp(10),dp(16),dp(18));isFocusableInTouchMode=true}
         val readers=linkedMapOf<String,()->String>()
+        val edits=linkedMapOf<String,EditText>()
+        val fieldBoxes=linkedMapOf<String,LinearLayout>()
+        val dateValues=mutableMapOf<String,String>()
+        val dateViews=mutableMapOf<String,Button>()
         val files=mutableMapOf<String,List<Uri>>()
-        for(field in section.fields.split(" ")){
-            box.addView(txt(label(field),13f,muted,true).apply{setPadding(0,dp(10),0,0)})
+        val order=section.key=="orders"
+        val moneyFields=setOf("purchase","sell","spent","cash_received","deposit_amount","payment_amount","balance","remaining_balance","card_limit")
+        val dateFields=setOf("order_date","order_delivered","stock_out_as_date","cash_in_as_date","deposit_date","payment_date","expiry_date")
+        val required=when(section.key){
+            "orders"->setOf("platform","order_number","purchase","sell","order_date")
+            "gift_cards"->setOf("brand","voucher_number","balance","remaining_balance")
+            "bank_accounts"->setOf("bank_account_name","holder_name","account_number","ifsc_code","status")
+            "cash_deposits"->setOf("bank_id","deposit_amount","deposit_date")
+            "debit_cards"->setOf("bank_name","holder_name","card_type","card_number","status")
+            "credit_cards"->setOf("bank_name","holder_name","card_number","card_status")
+            else->setOf("card_id","payment_amount","payment_date")
+        }
+        fun title(field:String)=when(field){
+            "purchase"->"Purchase Amount (₹)";"sell"->"Sell Amount (₹)";"spent"->"Amount Spent (₹)"
+            "cash_received"->"Cash Received (₹)";"order_delivered"->"Delivery Date";"stock_out_as_date"->"Stock Out";"cash_in_as_date"->"Cash In"
+            "is_delivered"->"Delivery Status";"tpc"->"TPC";"imei_number"->"IMEI Number";"ifsc_code"->"IFSC Code";"voucher_pin"->"Voucher PIN"
+            "gc_platform"->"App / Website";"gc_percent"->"Discount (%)";"gc_payment_mode"->"Bank Account / Card";"bank_id"->"Bank Account";"card_id"->"Credit Card";"debit_by"->"Debit By"
+            "card_status"->"Status";"due_date_override"->"Due Date (day)";"statement_date"->"Statement Date (day)";"order_id"->"Order ID"
+            "deposit_amount"->"Deposit Amount (₹)";"payment_amount"->"Payment Amount (₹)";"balance"->"Balance (₹)";"remaining_balance"->"Remaining Balance (₹)";"card_limit"->"Card Limit (₹)"
+            else->label(field).split(" ").joinToString(" "){it.replaceFirstChar{c->c.uppercase()}}
+        }
+        fun placeholder(field:String)=when(field){
+            "platform"->"Enter Platform (e.g. Amazon)";"order_number"->"Enter Order Number";"model_number"->"Enter Model Number";"imei_number"->"Enter IMEI Number"
+            "mobile_number"->"Enter Mobile Number";"payment_mode"->"Enter Payment Mode";"memo"->"Enter Memo";"tpc"->"-";"to_supply"->"Enter Supplier"
+            "brand"->"e.g. Amazon";"voucher_number"->"Enter Voucher Number";"voucher_pin"->"Enter PIN";"gc_platform"->"e.g. Amazon, Flipkart";"gc_percent"->"e.g. 5";"gc_payment_mode"->"Enter Bank Account/Card"
+            "bank_account_name"->"e.g. State Bank of India";"bank_name"->"e.g. HDFC Bank";"holder_name"->"Full name as per records";"account_number"->"Enter Account Number";"ifsc_code"->"e.g. SBIN0001234"
+            "card_number"->"Last 4 digits only";"statement_date"->"e.g. 15";"due_date_override"->"e.g. 05";"transaction_id"->"Enter Transaction / Reference Number"
+            "app_name"->"e.g. GPay, PhonePe";"order_id"->"Enter order number if applicable"
+            in moneyFields->"0.00";else->"Enter "+title(field)
+        }
+        fun caption(parent:LinearLayout,field:String){
+            parent.addView(txt(title(field)+(if(field in required)" *" else ""),13f,muted,true).apply{setPadding(0,dp(7),0,dp(5))})
+        }
+        fun displayDate(iso:String):String=if(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(iso))iso.substring(8,10)+"/"+iso.substring(5,7)+"/"+iso.substring(0,4) else "dd/mm/yyyy"
+        fun setDate(field:String,value:String){dateValues[field]=value;dateViews[field]?.apply{text=displayDate(value);setTextColor(if(value.isBlank())muted else ink)}}
+        fun readDate(field:String):String{
+            val raw=record.opt(field)
+            if(raw is JSONArray){
+                return (0 until raw.length()).map{raw.optString(it)}.filter{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))}.maxOrNull().orEmpty()
+            }
+            return value(record,field).takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))}.orEmpty()
+        }
+        fun addAttachment(name:String){
+            val parent=column().apply{setPadding(0,dp(5),0,dp(5))}
+            parent.addView(txt(when(name){"screenshots","payment_screenshots"->"Screenshots";else->"PDF Files"},13f,muted,true))
+            space(parent,5)
+            val picker=row().apply{background=fieldBackground();setPadding(dp(4),dp(3),dp(6),dp(3))}
+            val selected=txt("No file chosen",12f,muted).apply{setPadding(dp(8),0,0,0)}
+            picker.addView(button("Choose files",false).apply{setOnClickListener{
+                pendingFileField=name;pendingFiles=files;pendingFileLabel=selected
+                val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type=if(name=="pdfs")"application/pdf" else "image/*";putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)}
+                startActivityForResult(intent,721)
+            }},LinearLayout.LayoutParams(-2,dp(40)))
+            picker.addView(selected,LinearLayout.LayoutParams(0,-2,1f));parent.addView(picker)
+            val stored=if(name=="payment_screenshots")"screenshots" else name
+            val existing=record.optJSONArray(stored)
+            if(existing!=null)for(i in 0 until existing.length()){
+                val a=existing.optJSONObject(i)?:continue;val link=a.optString("link")
+                val u=Uri.parse(link)
+                if(u.scheme=="https"&&u.host in listOf("drive.google.com","docs.google.com")){
+                    parent.addView(button("Open existing file "+(i+1),false).apply{setOnClickListener{runCatching{startActivity(Intent(Intent.ACTION_VIEW,u))}.onFailure{toast("No browser available.")}}})
+                }
+            }
+            box.addView(parent,LinearLayout.LayoutParams(-1,-2))
+        }
+        val fields=when(section.key){
+            "orders"->"platform order_number model_number imei_number mobile_number purchase sell stock_out_as_date payment_mode spent profit_display tpc order_date order_delivered to_supply cash_received cash_in_as_date screenshots pdfs is_delivered memo"
+            "gift_cards"->"brand voucher_number voucher_pin expiry_date balance remaining_balance gc_platform gc_percent mobile_number gc_payment_mode spent highlight_match"
+            "bank_accounts"->"bank_account_name holder_name account_number ifsc_code status"
+            "cash_deposits"->"bank_id deposit_amount transaction_id deposit_date"
+            "debit_cards"->"bank_name holder_name card_type card_number status"
+            "credit_cards"->"bank_name holder_name card_type card_status statement_date due_date_override card_limit card_number"
+            else->"card_id payment_amount payment_date debit_by transaction_id app_name order_id payment_screenshots"
+        }.split(" ")
+        var profit:TextView?=null
+        for(field in fields){
+            if(field in setOf("screenshots","pdfs","payment_screenshots")){addAttachment(field);continue}
+            val parent=column();fieldBoxes[field]=parent;box.addView(parent,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(5)})
+            if(field=="profit_display"){
+                parent.addView(txt("Profit/Loss (₹)",13f,muted,true).apply{setPadding(0,dp(7),0,dp(5))})
+                profit=txt("₹0.00",16f,muted,true).apply{setPadding(0,dp(10),0,dp(12))}
+                parent.addView(profit);continue
+            }
+            caption(parent,field)
             val v=value(record,field)
             if(field=="highlight_match"||field=="is_delivered"){
-                val sw=Switch(this).apply{text=if(field=="is_delivered")"Delivered" else "Highlight matching gift cards";isChecked=v=="1"||v=="1.0"||v.equals("true",true)}
-                box.addView(sw);readers[field]={if(sw.isChecked)"1" else if(field=="highlight_match")"" else "0"};continue
+                val sw=Switch(this).apply{isChecked=v in setOf("1","1.0","true","True");text=if(field=="is_delivered"){if(isChecked)"Delivered" else "Pending"}else "Highlight matching gift cards";setTextColor(if(isChecked)green else muted)}
+                sw.setOnCheckedChangeListener{_,checked->if(field=="is_delivered"){sw.text=if(checked)"Delivered" else "Pending";sw.setTextColor(if(checked)green else amber)}}
+                parent.addView(sw,LinearLayout.LayoutParams(-1,dp(48)));readers[field]={if(sw.isChecked)"1" else if(field=="highlight_match")"" else "0"};continue
             }
-            if(field=="bank_id"||field=="card_id"){
-                val options=if(field=="bank_id")banks else cards
-                val spinner=Spinner(this)
-                spinner.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item, listOf("Select…")+options.map{value(it,if(field=="bank_id")"bank_account_name" else "bank_name")+" · "+value(it,"holder_name")+(if(field=="card_id")" · "+value(it,"card_number") else "")})
-                val idx=options.indexOfFirst{value(it,"id")==v}
-                if(idx>=0)spinner.setSelection(idx+1)
-                box.addView(spinner,LinearLayout.LayoutParams(-1,dp(46)))
-                readers[field]={options.getOrNull(spinner.selectedItemPosition-1)?.let{value(it,"id")}?:""};continue
+            if(field in setOf("bank_id","card_id","debit_by")){
+                val options=if(field=="card_id")cards else banks
+                val ids=listOf("")+options.map{value(it,"id")}
+                val names=listOf(if(field=="card_id")"Select Credit Card" else "Select Bank Account")+options.map{
+                    value(it,if(field=="card_id")"bank_name" else "bank_account_name")+" · "+value(it,"holder_name")
+                }
+                val unknown=v.isNotBlank()&&v !in ids
+                val choiceIds=if(unknown)ids+v else ids
+                val labels=if(unknown)names+"Existing selection" else names
+                val spin=spinner(labels,choiceIds.indexOf(v).coerceAtLeast(0));parent.addView(spin,LinearLayout.LayoutParams(-1,dp(46)))
+                readers[field]={choiceIds.getOrNull(spin.selectedItemPosition).orEmpty()};continue
+            }
+            if(field in setOf("status","card_status","card_type")){
+                val opts=when(field){"card_type"->if(section.key=="credit_cards")listOf("Cashback Card","Add On","Reward Points")else listOf("Debit Card","Prepaid Card");else->listOf("Active","Closed")}
+                val choices=if(v.isNotBlank()&&v !in opts)opts+v else opts
+                val spin=spinner(choices,choices.indexOf(v).coerceAtLeast(0));parent.addView(spin,LinearLayout.LayoutParams(-1,dp(46)))
+                readers[field]={choices.getOrNull(spin.selectedItemPosition).orEmpty()};continue
+            }
+            if(field in dateFields){
+                val initial=readDate(field).ifBlank{if(key==null&&field in setOf("order_delivered","deposit_date","payment_date"))dateToday() else ""}
+                val pick=button(displayDate(initial),false).apply{typeface=uiFont();gravity=Gravity.START or Gravity.CENTER_VERTICAL;setTextColor(if(initial.isBlank())muted else ink);background=fieldBackground();withIcon("calendar",accent,17)}
+                dateViews[field]=pick;dateValues[field]=initial
+                pick.setOnClickListener{
+                    val cal=Calendar.getInstance()
+                    val iso=dateValues[field].orEmpty()
+                    if(iso.isNotBlank())runCatching{cal.time=SimpleDateFormat("yyyy-MM-dd",Locale.US).parse(iso)!!}
+                    val d=android.app.DatePickerDialog(this,{_,y,m,day->setDate(field,String.format(Locale.US,"%04d-%02d-%02d",y,m+1,day))},cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH))
+                    if(field in setOf("order_date","stock_out_as_date","cash_in_as_date"))d.datePicker.maxDate=System.currentTimeMillis()
+                    if(field !in required)d.setButton(AlertDialog.BUTTON_NEUTRAL,"Clear"){_,_->setDate(field,"")}
+                    d.show()
+                }
+                parent.addView(pick,LinearLayout.LayoutParams(-1,dp(46)))
+                readers[field]={if(parent.visibility==View.VISIBLE)dateValues[field].orEmpty()else ""};continue
             }
             val edit=EditText(this).apply{
-                background=fieldBackground();setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46);textSize=14f;typeface=uiFont();isSingleLine=field!="memo";inputType=InputType.TYPE_CLASS_TEXT
-                if(field in setOf("purchase","sell","spent","cash_received","deposit_amount","payment_amount","balance","remaining_balance","card_limit"))inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                if(field=="card_number"){inputType=InputType.TYPE_CLASS_NUMBER;filters=arrayOf(android.text.InputFilter.LengthFilter(4));hint="Last 4 digits only"}
-                if(field=="voucher_pin")inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                if(field.endsWith("_date")&&field!="statement_date"){hint="YYYY-MM-DD";inputType=InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE}
-                setText(if(v.isNotBlank())v else if(key==null&&field in setOf("order_date","deposit_date","payment_date"))dateToday() else if(field=="status"||field=="card_status")"Active" else "")
-            }
-            box.addView(edit,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(4);bottomMargin=dp(4)});readers[field]={edit.text.toString()}
-        }
-        if(section.key=="orders"||section.key=="bill_payments"){
-            val fileNames=if(section.key=="orders")listOf("screenshots","pdfs") else listOf("payment_screenshots")
-            for(name in fileNames){
-                val selected=txt("No new files",12f,muted);box.addView(selected)
-                box.addView(button("Attach "+label(name),false).apply{setOnClickListener{
-                    pendingFileField=name;pendingFiles=files;pendingFileLabel=selected
-                    val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type=if(name=="pdfs")"application/pdf" else "image/*";putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)}
-                    startActivityForResult(intent,721)
-                }})
-            }
-            for(name in listOf("screenshots","pdfs")){
-                val ar=record.optJSONArray(name)?:continue
-                for(i in 0 until ar.length()){
-                    val attach=ar.optJSONObject(i)?:continue
-                    val link=attach.optString("link")
-                    if(link.startsWith("https://drive.google.com/")){
-                        box.addView(button("Open "+label(name)+" "+(i+1),false).apply{setOnClickListener{runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(link)))}.onFailure{toast("No browser available.")}}})
-                    }
+                setSingleLine(field!="memo");inputType=when{
+                    field in moneyFields||field=="gc_percent"->InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                    field=="mobile_number"->InputType.TYPE_CLASS_PHONE
+                    field=="card_number"||field=="statement_date"||field=="due_date_override"->InputType.TYPE_CLASS_NUMBER
+                    field=="voucher_pin"->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    field=="memo"->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    else->InputType.TYPE_CLASS_TEXT
                 }
+                textSize=14f;typeface=uiFont();setTextColor(ink);setHintTextColor(muted);hint=placeholder(field)
+                background=if(field in moneyFields)rounded(Color.TRANSPARENT,0) else fieldBackground()
+                setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
+                if(field=="card_number")filters=arrayOf(android.text.InputFilter.LengthFilter(4))
+                if(field=="memo"){minLines=3;gravity=Gravity.TOP or Gravity.START}
+                setText(if(v.isNotBlank()&&v!="-")v else if(key==null&&order&&field in moneyFields)"0" else if(key==null&&order&&field=="to_supply")"-" else "")
+            }
+            edits[field]=edit;readers[field]={edit.text.toString()}
+            if(field in moneyFields){
+                val currency=row().apply{background=fieldBackground()}
+                currency.addView(txt("₹",15f,muted,true).apply{setPadding(dp(12),0,0,0)})
+                currency.addView(edit,LinearLayout.LayoutParams(0,-2,1f));parent.addView(currency)
+            }else parent.addView(edit,LinearLayout.LayoutParams(-1,-2))
+        }
+        if(order){
+            fun numeric(f:String)=edits[f]?.text?.toString()?.trim()?.toDoubleOrNull()?.takeIf{it.isFinite()}?:0.0
+            fun conditional(f:String,on:Boolean){fieldBoxes[f]?.visibility=if(on)View.VISIBLE else View.GONE;if(on&&dateValues[f].isNullOrBlank())setDate(f,dateToday())}
+            fun refresh(){
+                val sell=numeric("sell");val tpc=numeric("tpc").coerceAtLeast(0.0)
+                val amount=if(sell>0)sell-numeric("purchase")-tpc else 0.0
+                profit?.apply{text=money(amount);setTextColor(if(amount>0)green else if(amount<0)red else muted)}
+                conditional("stock_out_as_date",sell>0);conditional("cash_in_as_date",numeric("cash_received")>0)
+            }
+            for(f in listOf("purchase","sell","tpc","cash_received"))edits[f]?.addTextChangedListener(object:TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refresh()}
+                override fun afterTextChanged(e:Editable?){}
+            })
+            refresh()
+        }
+        val dialog=android.app.Dialog(this)
+        val shell=column().apply{background=rounded(white,14);clipToOutline=true}
+        val objectName=when(section.key){"orders"->"Order";"gift_cards"->"Gift Card";"bank_accounts"->"Bank Account";"cash_deposits"->"Cash Deposit";"debit_cards"->"Debit Card";"credit_cards"->"Credit Card";else->"Bill Payment"}
+        val close=button("×",false).apply{contentDescription="Close form";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
+        val hd=sectionHeader((if(key==null)"ADD NEW " else "EDIT ")+objectName.uppercase(Locale.US),if(key==null)"plus" else "edit")
+        hd.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(hd)
+        val scroll=ScrollView(this).apply{isFillViewport=false;addView(box)}
+        shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        val footer=row().apply{setPadding(dp(12),dp(9),dp(12),dp(9))}
+        val cancel=button("Cancel",false).apply{background=fieldBackground();setTextColor(muted);setOnClickListener{dialog.dismiss()}}
+        val save=button(if(key==null)"Add "+objectName else "Save changes").apply{background=rounded(0xff187d89.toInt(),8);withIcon("save",white,16)}
+        val del=if(key!=null)button("Delete",false).apply{setTextColor(red);background=rounded(0xffffedf1.toInt(),8)}else null
+        if(del!=null)footer.addView(del,LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
+        footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        footer.addView(cancel,LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
+        footer.addView(save,LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
+        fun busy(on:Boolean){save.isEnabled=!on;cancel.isEnabled=!on;close.isEnabled=!on;del?.isEnabled=!on;dialog.setCancelable(!on)}
+        save.setOnClickListener{
+            val values=readers.mapValues{it.value().trim()}
+            val absent=required.firstOrNull{values[it].isNullOrBlank()}
+            if(absent!=null){toast(title(absent)+" is required.");fieldBoxes[absent]?.let{scroll.smoothScrollTo(0,it.top)};edits[absent]?.requestFocus();return@setOnClickListener}
+            if(order){
+                val sell=values["sell"]?.toDoubleOrNull()?:0.0;val cash=values["cash_received"]?.toDoubleOrNull()?:0.0
+                if(cash>sell){toast("Cash received cannot be greater than sell amount.");return@setOnClickListener}
+                if(key!=null&&(record.optJSONArray("cash_in_as_date")?.length()?:0)>1){toast("This order has multiple cash receipt dates. Edit it on the website to preserve the receipt history.");return@setOnClickListener}
+            }
+            val payload=values.filterValues{it.isNotEmpty()}.toMutableMap()
+            if(order&&!payload.containsKey("is_delivered"))payload["is_delivered"]="0"
+            busy(true)
+            executor.execute{
+                try{val message=api.mutate(section,if(key==null)"add" else "update",key,payload,files.toMap());runOnUiThread{if(!isDestroyed){dialog.dismiss();toast(message);loadSection()}}}
+                catch(e:Exception){runOnUiThread{if(!isDestroyed){busy(false);if(e is SessionExpired)dialog.dismiss();fail(e)}}}
             }
         }
-        val scroll=ScrollView(this).apply{addView(box)}
-        val dialog=AlertDialog.Builder(this).setCustomTitle(txt((if(key==null)"Add " else "Edit ")+section.title,18f,ink,true).apply{setBackgroundColor(white);setPadding(dp(18),dp(14),dp(18),dp(14))}).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).apply{
-            if(key!=null)setNeutralButton("Delete",null)
-        }.create()
+        del?.setOnClickListener{
+            AlertDialog.Builder(this).setTitle("Delete this record?")
+                .setMessage(if(section.key in listOf("bank_accounts","credit_cards","orders"))"This can also remove related payments, deposits or uploaded files. This cannot be undone in the app." else "This permanently deletes the selected record.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
+                    busy(true)
+                    executor.execute{try{api.mutate(section,"delete",key,emptyMap(),emptyMap());runOnUiThread{if(!isDestroyed){dialog.dismiss();toast("Deleted");loadSection()}}}catch(e:Exception){runOnUiThread{if(!isDestroyed){busy(false);fail(e)}}}}
+                }.show()
+        }
         dialog.setOnDismissListener{pendingFileField=null;pendingFiles=null;pendingFileLabel=null}
-        dialog.setOnShowListener{
-            val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            save.setTextColor(navy);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(muted);dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(red)
-            save.setOnClickListener{
-                val payload=readers.mapValues{it.value()}.filterValues{it.isNotEmpty()}.toMutableMap()
-                if(section.key=="orders"&&!payload.containsKey("is_delivered"))payload["is_delivered"]="0"
-                save.isEnabled=false
-                executor.execute{
-                    try{val message=api.mutate(section,if(key==null)"add" else "update",key,payload,files.toMap());runOnUiThread{if(!isDestroyed){dialog.dismiss();toast(message);loadSection()}}}
-                    catch(e:Exception){runOnUiThread{if(!isDestroyed){save.isEnabled=true;if(e is SessionExpired)dialog.dismiss();fail(e)}}}
-                }
-            }
-            if(key!=null)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{
-                AlertDialog.Builder(this).setTitle("Delete this record?")
-                    .setMessage(if(section.key in listOf("bank_accounts","credit_cards","orders"))"This can also remove related payments, deposits or uploaded files. This cannot be undone in the app." else "This permanently deletes the selected record.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
-                        save.isEnabled=false
-                        executor.execute{try{api.mutate(section,"delete",key,emptyMap(),emptyMap());runOnUiThread{if(!isDestroyed){dialog.dismiss();toast("Deleted");loadSection()}}}catch(e:Exception){runOnUiThread{if(!isDestroyed){save.isEnabled=true;fail(e)}}}}
-                    }.show()
-            }
-        }
-        dialog.show()
+        dialog.setContentView(shell);dialog.show();box.requestFocus()
+        dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(620)),minOf((resources.displayMetrics.heightPixels*0.90).toInt(),dp(850)))}
     }
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
@@ -896,5 +1121,5 @@ class MainActivity: Activity() {
             pendingFileLabel?.text=uris.size.toString()+" file(s) selected"
         }
     }
-    override fun onDestroy(){loggedIn=false;requestGeneration++;executor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }

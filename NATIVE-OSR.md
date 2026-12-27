@@ -20,3 +20,6 @@ All former purple accents now use accessible dark gold: login header/gradient/fo
 
 ## Version 1.2.3
 Password input explicitly uses masked transformation by default, with an accessible eye/eye-off toggle that does not change the password keyboard mode. Exactly five summary cards render the first centered with the remaining cards in balanced rows. The native data tables and chart cards use gold, icon-led section bars and the website template titles (Orders Management, Stock Out & Cash Analytics, Gift Card Management, Bank Accounts, Debit Cards, Cash Deposits, Credit Cards, Bill Payments, and the seven chart headings). Existing API/logic is unchanged.
+
+## Version 1.2.4
+Login has native official GitHub release checking, progress, SHA-256 and pinned certificate/package/version verification, and user-confirmed Android installation. Adds only REQUEST_INSTALL_PACKAGES permission and a non-exported read-only APK provider. Add/edit order forms follow the website field order, conditional dates, live profit/loss, file pickers, delivery toggle and memo. All record forms have placeholders, compact golden headers and custom cancel/save/delete controls. Stock Out & Cash Analytics pagination matches Orders; chart View Data renders aligned native tables. Backend and records unchanged; Android permission and installation UI require device testing.

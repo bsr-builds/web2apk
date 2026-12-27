@@ -1,0 +1,159 @@
+package com.example.websitetopk
+
+import android.app.Activity
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.provider.Settings
+import org.json.JSONArray
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Only official OSR GitHub releases, verified against the installed and pinned signing identity. */
+internal class OsrUpdate(private val context:Context) {
+    data class Release(val version:String,val url:String,val bytes:Long,val sha:String)
+    private val source="https://github.com/bsr-builds/web2apk/releases/download/"
+    private val pin="cab7615a51e0d5f60d6c73765b8c7f09e99fa3ebdf133583616ac35a4dfc11c6"
+    private val versionPattern=Regex("[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}")
+    private val allowedHosts=setOf("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com")
+    private val maxBytes=64L*1024*1024
+    private val pm=context.packageManager
+    private val folder=File(context.cacheDir,"osr-updates")
+    private val verified=File(folder,"verified.apk")
+    fun currentVersion()=pm.getPackageInfo(context.packageName,0).versionName.orEmpty()
+    private fun compare(a:String,b:String):Int{
+        val x=a.split(".");val y=b.split(".")
+        for(i in 0..2){val r=(x.getOrNull(i)?.toIntOrNull()?:0).compareTo(y.getOrNull(i)?.toIntOrNull()?:0);if(r!=0)return r}
+        return 0
+    }
+    private fun connection(url:URL):HttpURLConnection=(url.openConnection() as HttpURLConnection).apply{
+        connectTimeout=15000;readTimeout=30000;instanceFollowRedirects=false
+        setRequestProperty("User-Agent","OSR-Android/"+currentVersion())
+        setRequestProperty("Accept-Encoding","identity")
+    }
+    fun check():Release?{
+        val c=connection(URL("https://api.github.com/repos/bsr-builds/web2apk/releases?per_page=30"))
+        c.setRequestProperty("Accept","application/vnd.github+json")
+        try{
+            require(c.responseCode==200){"GitHub update service HTTP "+c.responseCode}
+            val bytes=c.inputStream.use{input->val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=2*1024*1024){"Update response too large"};out.write(buf,0,n)};out.toByteArray()}
+            val list=JSONArray(String(bytes,Charsets.UTF_8));var best:Release?=null
+            for(i in 0 until list.length()){
+                val r=list.optJSONObject(i)?:continue
+                if(r.optBoolean("draft")||r.optBoolean("prerelease"))continue
+                val tag=r.optString("tag_name");val ver=tag.removePrefix("osr-native-v")
+                if(tag!="osr-native-v"+ver||!versionPattern.matches(ver)||compare(ver,currentVersion())<=0)continue
+                val assets=r.optJSONArray("assets")?:continue
+                val name="OSR-native-v"+ver+".apk"
+                for(j in 0 until assets.length()){
+                    val a=assets.optJSONObject(j)?:continue
+                    val size=a.optLong("size",0);val url=a.optString("browser_download_url")
+                    if(a.optString("name")!=name||url!=source+tag+"/"+name||size<=0||size>maxBytes)continue
+                    val sha=a.optString("digest").removePrefix("sha256:").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+                        ?:Regex("SHA-256:\\s*([0-9a-fA-F]{64})").find(r.optString("body"))?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+                        ?:continue
+                    if(best==null||compare(ver,best.version)>0)best=Release(ver,url,size,sha)
+                }
+            }
+            return best
+        }finally{c.disconnect()}
+    }
+    fun download(release:Release,onProgress:(Int)->Unit):File{
+        require(versionPattern.matches(release.version)&&release.url==source+"osr-native-v"+release.version+"/OSR-native-v"+release.version+".apk"){"Unexpected release URL"}
+        require(release.bytes in 1..maxBytes&&release.sha.matches(Regex("[0-9a-f]{64}"))){"Missing APK checksum"}
+        require(folder.exists()||folder.mkdirs()){"Update storage unavailable"}
+        if(verified.isFile&&runCatching{verify(verified,release);true}.getOrDefault(false))return verified
+        val tmp=File(folder,"downloading.apk");tmp.delete();verified.delete()
+        var url=URL(release.url);var conn:HttpURLConnection?=null
+        try{
+            for(i in 0..5){
+                require(url.protocol=="https"&&url.host.lowercase(Locale.ROOT) in allowedHosts&&url.userInfo==null&&url.port in listOf(-1,443)){"Update redirect blocked"}
+                val c=connection(url);val code=c.responseCode
+                if(code in 300..399){val next=c.getHeaderField("Location");c.disconnect();require(next!=null){"Invalid download redirect"};url=URL(url,next);continue}
+                if(code!=200){c.disconnect();error("APK download HTTP "+code)}
+                conn=c;break
+            }
+            val c=conn?:error("Too many download redirects")
+            var total=0L;var last=-1
+            c.inputStream.use{input->tmp.outputStream().use{output->
+                val buffer=ByteArray(65536)
+                while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=release.bytes&&total<=maxBytes){"APK size mismatch"};output.write(buffer,0,n)
+                    val p=(total*100/release.bytes).toInt().coerceIn(0,100);if(p!=last){last=p;onProgress(p)}}
+            }}
+            verify(tmp,release);require(tmp.renameTo(verified)){"Unable to prepare update"}
+            return verified
+        }finally{conn?.disconnect();tmp.delete()}
+    }
+    @Suppress("DEPRECATION")
+    private fun code(p:PackageInfo)=if(Build.VERSION.SDK_INT>=28)p.longVersionCode else p.versionCode.toLong()
+    private fun digest(b:ByteArray)=MessageDigest.getInstance("SHA-256").digest(b).joinToString(""){"%02x".format(it.toInt() and 255)}
+    @Suppress("DEPRECATION")
+    private fun signers(fetch:(Int)->PackageInfo?):Set<String>{
+        if(Build.VERSION.SDK_INT>=28){
+            val modern=runCatching{fetch(PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners?.map{digest(it.toByteArray())}?.toSet().orEmpty()}.getOrDefault(emptySet())
+            if(modern.isNotEmpty())return modern
+        }
+        return fetch(PackageManager.GET_SIGNATURES)?.signatures?.map{digest(it.toByteArray())}?.toSet().orEmpty()
+    }
+    fun verify(file:File,r:Release){
+        require(file.isFile&&file.length()==r.bytes){"APK size mismatch"}
+        val hash=MessageDigest.getInstance("SHA-256")
+        file.inputStream().use{input->val buf=ByteArray(65536);while(true){val n=input.read(buf);if(n<0)break;hash.update(buf,0,n)}}
+        val actual=hash.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        require(actual==r.sha){"APK checksum mismatch"}
+        val archive=pm.getPackageArchiveInfo(file.absolutePath,0)?:error("Invalid APK")
+        val installed=pm.getPackageInfo(context.packageName,0)
+        require(archive.packageName=="com.osr.app"&&archive.packageName==context.packageName&&archive.versionName==r.version&&code(archive)>code(installed)){"Wrong or outdated APK"}
+        require(signers{pm.getPackageInfo(context.packageName,it)}==setOf(pin)){"Installed app is not an official OSR build"}
+        require(signers{pm.getPackageArchiveInfo(file.absolutePath,it)}==setOf(pin)){"Update signing certificate mismatch"}
+    }
+    fun install(activity:Activity):Boolean{
+        if(Build.VERSION.SDK_INT>=26&&!pm.canRequestPackageInstalls()){
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)))
+            return false
+        }
+        val uri=Uri.parse("content://"+context.packageName+".updates/verified.apk")
+        val intent=Intent(Intent.ACTION_VIEW).apply{
+            setDataAndType(uri,"application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(intent)
+        return true
+    }
+}
+
+/** Read-only, non-exported provider serving only the verified update APK to Android's installer. */
+class OsrUpdateProvider:ContentProvider(){
+    private fun apk(uri:Uri):File{
+        val c=requireNotNull(context)
+        require(uri.authority==c.packageName+".updates"&&uri.path=="/verified.apk"){"Invalid update URI"}
+        val f=File(c.cacheDir,"osr-updates/verified.apk")
+        require(f.isFile){"Verified update missing"}
+        return f
+    }
+    override fun onCreate()=true
+    override fun getType(uri:Uri)="application/vnd.android.package-archive"
+    override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{
+        require(mode=="r"){"Read-only update"}
+        return ParcelFileDescriptor.open(apk(uri),ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+    override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
+        val f=apk(uri);val cols=projection?.filter{it==OpenableColumns.DISPLAY_NAME||it==OpenableColumns.SIZE}?.toTypedArray()?:arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE)
+        return MatrixCursor(cols).apply{addRow(cols.map{if(it==OpenableColumns.DISPLAY_NAME)"OSR-update.apk" else f.length()}.toTypedArray())}
+    }
+    override fun insert(uri:Uri,values:ContentValues?):Uri?=throw UnsupportedOperationException()
+    override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int=throw UnsupportedOperationException()
+    override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?):Int=throw UnsupportedOperationException()
+}
