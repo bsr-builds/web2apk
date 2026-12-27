@@ -301,6 +301,18 @@ class MainActivity: Activity() {
     private fun value(obj:JSONObject,key:String)=obj.optString(key,"").let{if(it=="null")"" else it}
     private fun money(n:Double)=IndianNumbers.money(n)
     private fun dateToday()=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date())
+    // Display dates only; API payloads, filters and sorting keep their original ISO values.
+    private fun displayDateText(raw:String):String {
+        val input=raw.trim()
+        val iso=Regex("^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[T ].*)?$").matchEntire(input)?.groupValues?.get(1)
+        val numeric=Regex("^([0-9]{2})[/\\-]([0-9]{2})[/\\-]([0-9]{4})$").matchEntire(input)
+        val source=iso?:numeric?.let{it.groupValues[3]+"-"+it.groupValues[2]+"-"+it.groupValues[1]}?:return raw
+        return runCatching{
+            val date=SimpleDateFormat("yyyy-MM-dd",Locale.US).apply{isLenient=false}.parse(source)!!
+            SimpleDateFormat("dd MMM yyyy",Locale.ENGLISH).format(date)
+        }.getOrDefault(raw)
+    }
+    private val displayedDateFields=setOf("order_date","order_delivered","stock_out_as_date","cash_in_as_date","deposit_date","payment_date","expiry_date","updated_at")
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
     private fun applyAppearanceTheme(){
         val name=if(appearance.dark)"Theme.WebsiteToAPK.Dark" else "Theme.WebsiteToAPK"
@@ -563,48 +575,56 @@ class MainActivity: Activity() {
         header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
         val body=column().apply{setPadding(dp(14),dp(12),dp(14),dp(16))}
         val appearanceCard=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
-        appearanceCard.addView(txt("Appearance",17f,ink,true));space(appearanceCard,10)
-        // New Updates is part of the single Appearance screen, not a separate tab.
-        appearanceCard.addView(txt("New Updates",15f,ink,true));space(appearanceCard,6)
         addUpdateControls(appearanceCard)
         val settingsUpdateText=updateText
-        space(appearanceCard,7)
-        appearanceCard.addView(txt("Download and install updates here. Android confirms installation; the app verifies the new version on restart.",12f,muted))
-        space(appearanceCard,18)
-        fun option(label:String,labels:List<String>,selected:Int):Spinner{
+        space(appearanceCard,14)
+        // A bounded dropdown presents at most five choices; every remaining choice is scrollable.
+        class Choice(val labels:List<String>,initial:Int) {
+            var selected=initial.coerceIn(0,labels.lastIndex)
+                private set
+            val picker=button("",false).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;background=fieldBackground();setTextColor(ink);typeface=uiFont();setPadding(dp(10),0,dp(10),0)}
+            fun setSelection(index:Int){selected=index.coerceIn(0,labels.lastIndex);picker.text=labels[selected]+"   ▾"}
+            init {
+                setSelection(selected)
+                picker.setOnClickListener{
+                    val popup=ListPopupWindow(this@MainActivity).apply{
+                        anchorView=picker
+                        isModal=true
+                        width=picker.width
+                        height=dp(minOf(5,labels.size)*44)
+                        setBackgroundDrawable(rounded(surface,8))
+                    }
+                    val items=object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_list_item_1,labels){
+                        override fun getView(position:Int,convertView:View?,parent:ViewGroup):View{
+                            return txt((if(position==selected)"✓  " else "     ")+labels[position],13f,if(position==selected)gold else ink).apply{
+                                gravity=Gravity.CENTER_VERTICAL;setPadding(dp(10),0,dp(8),0)
+                                layoutParams=AbsListView.LayoutParams(-1,dp(44));maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+                            }
+                        }
+                    }
+                    popup.setAdapter(items)
+                    popup.setOnItemClickListener{_,_,position,_->setSelection(position);popup.dismiss()}
+                    popup.show()
+                    popup.listView?.apply{divider=null;dividerHeight=0;setSelection(0);isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false}
+                }
+            }
+        }
+        fun option(label:String,labels:List<String>,selected:Int):Choice{
             appearanceCard.addView(txt(label,13f,muted,true));space(appearanceCard,4)
-            val picker=spinner(labels,selected)
-            appearanceCard.addView(picker,LinearLayout.LayoutParams(-1,dp(48)));space(appearanceCard,10)
-            return picker
+            val choice=Choice(labels,selected)
+            appearanceCard.addView(choice.picker,LinearLayout.LayoutParams(-1,dp(48)));space(appearanceCard,10)
+            return choice
         }
         val mode=option("Display mode",listOf("Light mode","Dark mode"),if(appearance.dark)1 else 0)
         val theme=option("Colour theme",OsrAppearance.themes.map{it.name},appearance.theme)
         val fontSize=option("Font size",OsrAppearance.sizes,appearance.size)
         val fontStyle=option("Font style",OsrAppearance.styles,appearance.style)
-        val preview=column().apply{setPadding(dp(12),dp(10),dp(12),dp(10))}
-        val sampleTitle=txt("Preview · Orders Management",15f,ink,true)
-        val sampleAmount=txt("₹1,23,456.78",18f,ink,true)
-        val sampleLabel=txt("Total sale amount",12f,muted)
-        preview.addView(sampleTitle);space(preview,5);preview.addView(sampleAmount);preview.addView(sampleLabel)
-        appearanceCard.addView(preview)
-        fun selection()=OsrAppearance(mode.selectedItemPosition==1,theme.selectedItemPosition.coerceAtLeast(0),fontSize.selectedItemPosition.coerceAtLeast(0),fontStyle.selectedItemPosition.coerceAtLeast(0))
-        fun refreshPreview(){
-            val a=selection();val textColor=if(a.dark)0xffe8edf5.toInt() else 0xff0f172a.toInt()
-            preview.background=rounded(if(a.dark)a.palette.deep else a.palette.pale,8)
-            sampleTitle.apply{typeface=a.font(true);textSize=15f*a.scale;setTextColor(if(a.dark)a.palette.light else a.palette.primary)}
-            sampleAmount.apply{typeface=a.font(true);textSize=18f*a.scale;setTextColor(textColor)}
-            sampleLabel.apply{typeface=a.font();textSize=12f*a.scale;setTextColor(textColor)}
-        }
-        val listener=object:AdapterView.OnItemSelectedListener{
-            override fun onNothingSelected(p:AdapterView<*>?){}
-            override fun onItemSelected(p:AdapterView<*>?,v:View?,position:Int,id:Long){refreshPreview()}
-        }
-        listOf(mode,theme,fontSize,fontStyle).forEach{it.onItemSelectedListener=listener}
-        refreshPreview();body.addView(appearanceCard)
+        fun selection()=OsrAppearance(mode.selected==1,theme.selected,fontSize.selected,fontStyle.selected)
+        body.addView(appearanceCard)
         val scroll=ScrollView(this).apply{addView(body)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
-        footer.addView(button("Reset",false).apply{setOnClickListener{mode.setSelection(0);theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0);refreshPreview()}},LinearLayout.LayoutParams(-2,dp(44)))
+        footer.addView(button("Reset",false).apply{setOnClickListener{mode.setSelection(0);theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0)}},LinearLayout.LayoutParams(-2,dp(44)))
         footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         footer.addView(button("Cancel",false).apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
         footer.addView(button("Save").apply{withIcon("save",white,15);setOnClickListener{
@@ -612,7 +632,7 @@ class MainActivity: Activity() {
             val query=if(::search.isInitialized)search.text.toString()else ""
             appearance=selected;selected.save(this@MainActivity);dialog.dismiss();applyAppearanceTheme()
             if(loggedIn){showHome();if(query.isNotBlank()&&::search.isInitialized)search.setText(query)}
-            toast("Appearance saved.")
+            toast("Settings saved.")
         }},LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
         dialog.setOnDismissListener{
             if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
@@ -921,7 +941,7 @@ class MainActivity: Activity() {
         val hd=row().apply{setBackgroundColor(tableHeader)};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
         for(r in data.subList(start,end)){
-            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
+            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
@@ -950,7 +970,7 @@ class MainActivity: Activity() {
         val base=rows.filter{withinPeriod(it)}
         val q=search.text.toString().lowercase(Locale.ROOT)
         val cols=columns().filter{monthly||it.k!="statement"};val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
-        var filtered=base.filter{(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q))&&when(statusFilter){
+        var filtered=base.filter{(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q)||displayedDateFields.any{key->displayDateText(value(it,key)).lowercase(Locale.ROOT).contains(q)})&&when(statusFilter){
             "pending"->!delivered(it);"stock"->inStock(it);"cash"->pendingCash(it)>0
             "available"->it.optDouble("remaining_balance",0.0)>0&& !value(it,"redeem_status").equals("Redeemed",true)
             "redeemed"->value(it,"redeem_status").equals("Redeemed",true)||it.optDouble("remaining_balance",0.0)<=0
@@ -973,6 +993,7 @@ class MainActivity: Activity() {
                 if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
                 if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
                 else if(c.k in setOf("deposit_count","payment_count"))v=IndianNumbers.units(v)
+                else if(c.k in displayedDateFields)v=displayDateText(v)
                 if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
                 val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
@@ -1042,7 +1063,7 @@ class MainActivity: Activity() {
         fun caption(parent:LinearLayout,field:String){
             parent.addView(txt(title(field)+(if(field in required)" *" else ""),13f,muted,true).apply{setPadding(0,dp(7),0,dp(5))})
         }
-        fun displayDate(iso:String):String=if(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(iso))iso.substring(8,10)+"/"+iso.substring(5,7)+"/"+iso.substring(0,4) else "dd/mm/yyyy"
+        fun displayDate(iso:String):String=if(iso.isBlank())"dd MMM yyyy" else displayDateText(iso)
         fun setDate(field:String,value:String){dateValues[field]=value;dateViews[field]?.apply{text=displayDate(value);setTextColor(if(value.isBlank())muted else ink)}}
         fun readDate(field:String):String{
             val raw=record.opt(field)
