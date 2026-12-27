@@ -100,6 +100,11 @@ private class OsrApi(private val activity: Activity) {
         val a=read(open("/api/native/v1/records/"+section.key,"GET")).optJSONArray("records")?:JSONArray()
         return (0 until a.length()).mapNotNull{a.optJSONObject(it)}
     }
+    fun dashboard(group:String,year:Int,monthly:Boolean,month:Int):JSONObject{
+        val period=if(monthly)"monthly" else "yearly"
+        val query="?period="+period+"&year="+year+"-"+(year+1)+(if(monthly)"&month="+String.format(Locale.US,"%02d",month) else "")
+        return read(open("/api/native/v1/dashboard/"+group+query,"GET"))
+    }
     fun detail(section:Section,key:String)=read(open("/api/native/v1/records/"+section.key+"/detail?key="+enc(key),"GET")).getJSONObject("record")
     fun logout(){try{read(open("/api/native/v1/logout","POST"))}finally{clear()}}
     private data class Upload(val field:String,val filename:String,val type:String,val bytes:ByteArray)
@@ -151,13 +156,28 @@ private class OsrApi(private val activity: Activity) {
 class MainActivity: Activity() {
     private lateinit var api:OsrApi
     private val executor=Executors.newSingleThreadExecutor()
-    private val navy=Color.rgb(184,134,11);private val ink=Color.rgb(44,62,80)
-    private val blue=Color.rgb(218,165,32);private val muted=Color.rgb(108,117,125)
-    private val white=Color.WHITE;private val bg=Color.rgb(248,249,250)
-    private val green=Color.rgb(40,167,69);private val amber=Color.rgb(255,193,7)
-    private val teal=Color.rgb(23,162,184);private val red=Color.rgb(231,76,60)
+    private val navy=Color.rgb(11,23,43);private val ink=Color.rgb(15,23,42)
+    private val blue=Color.rgb(91,54,222);private val muted=Color.rgb(100,116,139)
+    private val white=Color.WHITE;private val bg=Color.rgb(248,250,252)
+    private val green=Color.rgb(22,163,74);private val amber=Color.rgb(217,119,6)
+    private val teal=Color.rgb(37,99,235);private val red=Color.rgb(225,29,72)
     private lateinit var content:LinearLayout
     private lateinit var grid:LinearLayout
+    private lateinit var chartsBox:LinearLayout
+    private lateinit var alertsBox:LinearLayout
+    private lateinit var analyticsBox:LinearLayout
+    private lateinit var dashboardNotice:TextView
+    private var dashboard=JSONObject()
+    private var fullDashboard=false
+    private var analyticsPage=0
+    private var cacheKey=""
+    private val border=Color.rgb(226,232,240)
+    private fun panelBg(radius:Int=10)=GradientDrawable().apply{setColor(white);cornerRadius=dp(radius).toFloat();setStroke(dp(1),border)}
+    private fun jsonRows(arr:JSONArray?):List<JSONObject> = if(arr==null) emptyList() else (0 until arr.length()).mapNotNull{arr.optJSONObject(it)}
+    private fun groupKey(s:Section=active)=when(s.key){"orders"->"orders";"gift_cards"->"gift_cards";"bank_accounts","debit_cards","cash_deposits"->"banking";else->"billing"}
+    private fun periodYear()=yearValues[chosenYear.coerceIn(0,yearValues.lastIndex)]
+    private fun periodKey()=groupKey()+"/"+periodYear()+"/"+(if(monthly)monthValues[chosenMonth.coerceIn(0,11)] else 0)
+
     private lateinit var table:LinearLayout
     private lateinit var tableScroll:HorizontalScrollView
     private lateinit var pages:TextView
@@ -203,11 +223,11 @@ class MainActivity: Activity() {
     private fun rounded(c:Int,r:Int=14)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
     private fun txt(value:String,size:Float=14f,color:Int=ink,bold:Boolean=false)=TextView(this).apply{text=value;textSize=size;setTextColor(color);if(bold)setTypeface(null,Typeface.BOLD)}
     private fun button(value:String,primary:Boolean=true)=Button(this).apply{
-        text=value;isAllCaps=false;textSize=13f;setTextColor(if(primary)white else navy)
-        background=rounded(if(primary)blue else Color.rgb(255,248,226),6);minHeight=dp(40);minimumHeight=0;minWidth=0;minimumWidth=0
+        text=value;isAllCaps=false;textSize=13f;setTextColor(if(primary)white else blue)
+        background=rounded(if(primary)blue else Color.rgb(238,242,255),6);minHeight=dp(40);minimumHeight=0;minWidth=0;minimumWidth=0
         setPadding(dp(10),0,dp(10),0)
     }
-    private fun gradient(r:Int=0)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(navy,blue)).apply{cornerRadius=dp(r).toFloat()}
+    private fun gradient(r:Int=0)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(109,40,217),blue)).apply{cornerRadius=dp(r).toFloat()}
     private fun fieldBackground()=GradientDrawable().apply{setColor(white);cornerRadius=dp(8).toFloat();setStroke(dp(1),Color.rgb(218,220,224))}
     private fun centered(value:String,size:Float,color:Int,bold:Boolean=false)=txt(value,size,color,bold).apply{gravity=Gravity.CENTER}
     private fun space(parent:LinearLayout,h:Int){parent.addView(View(this),LinearLayout.LayoutParams(-1,dp(h)))}
@@ -218,14 +238,13 @@ class MainActivity: Activity() {
     }
     private fun groupSections()=sections.filter{groupTitle(it)==groupTitle()}
     private fun header(menu:Boolean):LinearLayout {
-        val top=row().apply{setPadding(dp(14),0,dp(14),0);setBackgroundColor(blue);elevation=dp(4).toFloat()}
-        top.addView(centered("▦",26f,white,true).apply{background=rounded(0x33ffffff,12)},LinearLayout.LayoutParams(dp(46),dp(46)))
-        val middle=column().apply{gravity=Gravity.CENTER}
-        middle.addView(centered("Order Management System",18f,white,true))
-        middle.addView(centered("Version 8.7 - Enhanced Edition",11f,white))
-        top.addView(middle,LinearLayout.LayoutParams(0,-1,1f))
-        val b=centered(if(menu)"☰" else "",26f,white,true).apply{background=rounded(if(menu)0x33ffffff else Color.TRANSPARENT,12);contentDescription="Menu";if(menu)setOnClickListener{toggleDrawer()}}
-        top.addView(b,LinearLayout.LayoutParams(dp(46),dp(46)))
+        val top=row().apply{setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(white)}
+        if(menu)top.addView(button("☰",false).apply{contentDescription="Open navigation";setOnClickListener{toggleDrawer()}},LinearLayout.LayoutParams(dp(46),dp(44)).apply{rightMargin=dp(10)})
+        val middle=column().apply{gravity=Gravity.CENTER_VERTICAL}
+        middle.addView(txt(groupTitle(),20f,ink,true))
+        middle.addView(txt("Manage your OSR records",12f,muted))
+        top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
+        top.addView(centered("OSR",12f,blue,true).apply{background=rounded(Color.rgb(238,242,255),22)},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -258,7 +277,7 @@ class MainActivity: Activity() {
     }
     private data class LoginField(val box:FrameLayout,val input:EditText,val feedback:TextView,val refresh:(Boolean)->Unit)
     private fun loginInput(h:String,iconName:String,type:Int):LoginField {
-        val subtle=Color.rgb(98,108,113);val fill=Color.rgb(255,255,253);val dark=Color.rgb(19,52,59)
+        val subtle=Color.rgb(98,108,113);val fill=Color.WHITE;val dark=Color.rgb(15,23,42)
         val container=FrameLayout(this)
         val input=EditText(this).apply{
             inputType=type;setSingleLine(true);textSize=13f;setTextColor(dark);setHintTextColor(Color.TRANSPARENT)
@@ -282,7 +301,7 @@ class MainActivity: Activity() {
             lp.topMargin=dp(if(raised)7 else 17);labelRow.layoutParams=lp
             label.textSize=if(raised)10f else 13f
             symbol.layoutParams=LinearLayout.LayoutParams(dp(if(raised)10 else 13),dp(if(raised)10 else 13)).apply{rightMargin=dp(7)}
-            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())blue else Color.rgb(220,216,210))}
+            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())blue else Color.rgb(226,232,240))}
         }
         input.setOnFocusChangeListener{_,_->update(invalid)}
         input.addTextChangedListener(object:TextWatcher{
@@ -294,13 +313,13 @@ class MainActivity: Activity() {
         return LoginField(container,input,feedback,{update(it)})
     }
     private fun showLogin(){
-        loggedIn=false;ready=false;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null
+        loggedIn=false;ready=false;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
         val scroll=ScrollView(this).apply{isFillViewport=true;isVerticalScrollBarEnabled=false}
         root.addView(scroll,LinearLayout.LayoutParams(-1,-1))
-        val pageColumn=column().apply{setBackgroundColor(Color.rgb(252,252,249))}
+        val pageColumn=column().apply{setBackgroundColor(Color.rgb(248,250,252))}
         scroll.addView(pageColumn,FrameLayout.LayoutParams(-1,-2))
         val top=row().apply{setPadding(dp(20),0,dp(20),0);setBackgroundColor(blue);elevation=dp(4).toFloat()}
         val left=FrameLayout(this)
@@ -314,7 +333,7 @@ class MainActivity: Activity() {
         pageColumn.addView(top,LinearLayout.LayoutParams(-1,dp(80)))
         val main=column().apply{gravity=Gravity.CENTER;setPadding(dp(10),dp(15),dp(10),dp(15))}
         pageColumn.addView(main,LinearLayout.LayoutParams(-1,-2,1f))
-        val wrap=column().apply{gravity=Gravity.CENTER;setPadding(dp(20),dp(20),dp(20),dp(20));background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(248,249,250),Color.rgb(233,236,239)))}
+        val wrap=column().apply{gravity=Gravity.CENTER;setPadding(dp(20),dp(20),dp(20),dp(20));background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(248,250,252),Color.rgb(233,236,239)))}
         main.addView(wrap,LinearLayout.LayoutParams(-1,-2,1f))
         val card=column().apply{background=rounded(white,20);clipToOutline=true;elevation=dp(11).toFloat()}
         val widthDp=(resources.configuration.screenWidthDp-60).coerceIn(240,450)
@@ -388,172 +407,307 @@ class MainActivity: Activity() {
         email.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_NEXT){password.input.requestFocus();true}else false}
         password.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit();true}else false}
     }
+    private fun navPanel():ScrollView {
+        val menu=column().apply{setBackgroundColor(navy);setPadding(dp(12),dp(22),dp(12),dp(20))}
+        val brand=row();brand.addView(loginIcon("boxes_stacked",Color.rgb(167,139,250)),LinearLayout.LayoutParams(dp(30),dp(30)).apply{rightMargin=dp(10)})
+        brand.addView(txt("OSR Manager",19f,white,true));menu.addView(brand);space(menu,24)
+        menu.addView(txt("WORKSPACE",10f,Color.rgb(148,163,184),true).apply{setPadding(dp(10),0,0,dp(8))})
+        val destinations=listOf(sections[0],sections[1],sections[2],sections[5])
+        destinations.forEachIndexed{i,sec->
+            val activeGroup=groupKey(sec)==groupKey()
+            menu.addView(button(listOf("▤  ","✦  ","▥  ","▣  ")[i]+groupTitle(sec),activeGroup).apply{
+                textSize=13f;gravity=Gravity.CENTER_VERTICAL;setTextColor(if(activeGroup)white else Color.rgb(226,232,240))
+                background=rounded(if(activeGroup)blue else navy,7)
+                setOnClickListener{closeDrawer();switchSection(sec)}
+            },LinearLayout.LayoutParams(-1,dp(52)).apply{bottomMargin=dp(6)})
+        }
+        space(menu,24);val acct=column().apply{background=rounded(Color.rgb(22,36,58),10);setPadding(dp(12),dp(14),dp(12),dp(14))}
+        acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
+        menu.addView(acct);space(menu,12)
+        menu.addView(button("↪  Logout",false).apply{setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
+            closeDrawer();loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
+        }},LinearLayout.LayoutParams(-1,dp(46)))
+        return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(navy);addView(menu)}
+    }
     private fun toggleDrawer(){
         if(drawer!=null){closeDrawer();return}
         val frame=root.parent as? ViewGroup ?: return
         val overlay=FrameLayout(this).apply{setBackgroundColor(0x66000000);setOnClickListener{closeDrawer()}}
-        val menu=column().apply{setBackgroundColor(white);setPadding(dp(16),dp(20),dp(16),dp(20));isClickable=true}
-        val sc=ScrollView(this).apply{addView(menu)}
-        overlay.addView(sc,FrameLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels,dp(320)),-1,Gravity.END))
-        menu.addView(txt("◉  Account",19f,ink,true));menu.addView(txt(userEmail,12f,muted));space(menu,22)
-        val destinations=listOf(sections[0],sections[1],sections[2],sections[5])
-        destinations.forEachIndexed{i,sec->
-            menu.addView(button(listOf("▤  ","✦  ","▥  ","▣  ")[i]+groupTitle(sec),groupTitle(sec)==groupTitle()).apply{gravity=Gravity.CENTER_VERTICAL;setOnClickListener{closeDrawer();switchSection(sec)}},LinearLayout.LayoutParams(-1,dp(52)).apply{bottomMargin=dp(8)})
-        }
-        space(menu,20);menu.addView(button("↪  Logout",false).apply{setOnClickListener{closeDrawer();loggedIn=false;requestGeneration++;executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}}},LinearLayout.LayoutParams(-1,dp(46)))
+        val menu=navPanel().apply{isClickable=true}
+        overlay.addView(menu,FrameLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels,dp(292)),-1,Gravity.START))
         frame.addView(overlay,ViewGroup.LayoutParams(-1,-1));drawer=overlay
     }
     private fun closeDrawer(){drawer?.let{(it.parent as? ViewGroup)?.removeView(it)};drawer=null}
     override fun onBackPressed(){if(drawer!=null)closeDrawer() else super.onBackPressed()}
-    private fun switchSection(s:Section){active=s;page=0;statusFilter="";sortKey=s.date;sortDesc=true;showHome()}
+    private fun switchSection(s:Section){active=s;page=0;analyticsPage=0;statusFilter="";sortKey=s.date;sortDesc=true;showHome()}
     private fun spinner(values:List<String>,selected:Int):Spinner=Spinner(this).apply{
         adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values)
         background=fieldBackground();setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
         ready=false;closeDrawer();setRoot()
-        root.addView(header(true),LinearLayout.LayoutParams(-1,dp(72)))
+        val wide=resources.configuration.screenWidthDp>=820
+        val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+        root.addView(shell,LinearLayout.LayoutParams(-1,-1))
+        if(wide)shell.addView(navPanel(),LinearLayout.LayoutParams(dp(210),-1))
+        val main=column();shell.addView(main,LinearLayout.LayoutParams(0,-1,1f))
+        main.addView(header(!wide),LinearLayout.LayoutParams(-1,dp(70)))
         val scroll=ScrollView(this).apply{isFillViewport=true}
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        main.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         content=column().apply{setPadding(dp(12),dp(12),dp(12),dp(18))};scroll.addView(content,FrameLayout.LayoutParams(-1,-2))
-        content.addView(txt("⌂ Home  /  "+groupTitle(),13f,navy).apply{background=rounded(white,8);setPadding(dp(12),dp(9),dp(12),dp(9))})
-        space(content,10)
-        filterPanel=column().apply{background=gradient(8);setPadding(dp(12),dp(10),dp(12),dp(10))}
-        filterPanel.addView(txt("Filter By:",12f,white,true));space(filterPanel,5)
+        filterPanel=column().apply{background=panelBg();setPadding(dp(12),dp(10),dp(12),dp(10))}
+        val filterTitle=row();filterTitle.addView(txt("Financial period",14f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+        val reset=button("Reset",false);filterTitle.addView(reset,LinearLayout.LayoutParams(-2,dp(35)));filterPanel.addView(filterTitle);space(filterPanel,8)
         val modes=row();monthButton=button("Monthly",false);yearButton=button("Yearly",false)
         modes.addView(monthButton,LinearLayout.LayoutParams(0,dp(38),1f).apply{rightMargin=dp(6)});modes.addView(yearButton,LinearLayout.LayoutParams(0,dp(38),1f))
         filterPanel.addView(modes)
-        val selectors=row();val yearLabels=listOf("All financial years")+yearValues.map{"FY "+it+"-"+(it+1)}
-        year=spinner(yearLabels,chosenYear)
+        val selectors=row()
+        year=spinner(yearValues.map{"FY "+it+"-"+(it+1)},chosenYear)
         month=spinner(monthValues.map{java.text.DateFormatSymbols(Locale.US).months[it-1]},chosenMonth)
         selectors.addView(month,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(6)})
         selectors.addView(year,LinearLayout.LayoutParams(0,dp(44),1f))
-        val reset=button("Reset",false);selectors.addView(reset,LinearLayout.LayoutParams(-2,dp(44)).apply{leftMargin=dp(6)})
         space(filterPanel,8);filterPanel.addView(selectors);content.addView(filterPanel);space(content,12)
-        fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)white else navy,5);monthButton.setTextColor(if(monthly)navy else white);yearButton.background=rounded(if(!monthly)white else navy,5);yearButton.setTextColor(if(!monthly)navy else white);page=0;display()}
-        monthButton.setOnClickListener{monthly=true;if(chosenYear==0){chosenYear=1;year.setSelection(1)};mode()}
-        yearButton.setOnClickListener{monthly=false;mode()}
-        reset.setOnClickListener{monthly=false;chosenYear=0;year.setSelection(0);statusFilter="";mode()}
-        val change=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){chosenYear=year.selectedItemPosition.coerceAtLeast(0);chosenMonth=month.selectedItemPosition.coerceAtLeast(0);page=0;display()}}
+        fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)blue else Color.rgb(238,242,255),6);monthButton.setTextColor(if(monthly)white else blue);yearButton.background=rounded(if(!monthly)blue else Color.rgb(238,242,255),6);yearButton.setTextColor(if(!monthly)white else blue)}
+        monthButton.setOnClickListener{if(!monthly){monthly=true;mode();cacheKey="";loadSection()}}
+        yearButton.setOnClickListener{if(monthly){monthly=false;mode();cacheKey="";loadSection()}}
+        reset.setOnClickListener{monthly=false;chosenYear=0;chosenMonth=monthValues.indexOf(today.get(Calendar.MONTH)+1);year.setSelection(0);month.setSelection(chosenMonth);statusFilter="";mode();cacheKey="";loadSection()}
+        val change=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){
+            val yy=year.selectedItemPosition.coerceAtLeast(0);val mm=month.selectedItemPosition.coerceAtLeast(0)
+            if(yy!=chosenYear||mm!=chosenMonth){chosenYear=yy;chosenMonth=mm;if(ready){cacheKey="";loadSection()}}
+        }}
         month.onItemSelectedListener=change;year.onItemSelectedListener=change;mode()
+        dashboardNotice=txt("",12f,red).apply{visibility=View.GONE;setPadding(dp(12),dp(8),dp(12),dp(8))}
+        content.addView(dashboardNotice)
+        grid=column();content.addView(grid);space(content,8)
         val group=groupSections()
-        if(group.size>1){val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=11f;setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(48),1f).apply{rightMargin=dp(4)})};content.addView(tabs);space(content,10)}
-        grid=column();content.addView(grid);space(content,10)
-        val actions=row();refresh=button("↻ Refresh",false).apply{setOnClickListener{loadSection()}}
-        add=button("+ "+when(active.key){"orders"->"ADD NEW ORDER";"gift_cards"->"ADD GIFT CARD";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{setOnClickListener{openForm(null)}}
-        actions.addView(refresh,LinearLayout.LayoutParams(0,dp(44),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(44)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
-        val box=column().apply{background=rounded(white,14);clipToOutline=true;elevation=dp(3).toFloat()};content.addView(box)
-        summary=txt(if(active.key in listOf("orders","gift_cards"))groupTitle() else active.title,18f,white,true).apply{setBackgroundColor(blue);setPadding(dp(14),dp(13),dp(14),dp(13))};box.addView(summary)
-        val controls=row().apply{setPadding(dp(8),dp(8),dp(8),dp(8))}
-        search=EditText(this).apply{hint="Search:";textSize=13f;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
+        if(group.size>1){
+            val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=12f;setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(46),1f).apply{rightMargin=dp(5)})};content.addView(tabs);space(content,10)
+        }
+        val actions=row();refresh=button("↻ Refresh",false).apply{setOnClickListener{cacheKey="";loadSection()}}
+        add=button("+ "+when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{setOnClickListener{openForm(null)}}
+        actions.addView(refresh,LinearLayout.LayoutParams(0,dp(42),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
+        val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
+        summary=txt(active.title,17f,ink,true).apply{setPadding(dp(14),dp(13),dp(14),dp(5))};box.addView(summary)
+        val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
+        search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=13f;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
         val sizes=spinner(listOf("10","25","50"),0)
-        controls.addView(sizes,LinearLayout.LayoutParams(dp(72),dp(42)));controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f).apply{leftMargin=dp(8)})
+        controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f));controls.addView(sizes,LinearLayout.LayoutParams(dp(68),dp(42)).apply{leftMargin=dp(8)})
         box.addView(controls)
+        val filters=when(active.key){
+            "orders"->listOf("All" to "", "Pending" to "pending","In stock" to "stock","Cash pending" to "cash")
+            "gift_cards"->listOf("All" to "", "Available" to "available","Redeemed" to "redeemed")
+            "bank_accounts","debit_cards","credit_cards"->listOf("All" to "","Active" to "active","Closed" to "closed")
+            else->emptyList()
+        }
+        if(filters.isNotEmpty()){
+            val r=row().apply{setPadding(dp(10),0,dp(10),dp(8))}
+            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=11f;setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else blue);b.background=rounded(if(b===this)blue else Color.rgb(238,242,255),6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
+            box.addView(r)
+        }
         progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(blue)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
         table=column();tableScroll=HorizontalScrollView(this).apply{isFillViewport=true;isHorizontalScrollBarEnabled=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
         box.addView(tableScroll)
-        val pager=row().apply{setPadding(dp(8),dp(9),dp(8),dp(9))}
+        val pager=row().apply{setPadding(dp(10),dp(10),dp(10),dp(10))}
         pages=txt("",12f,muted);pager.addView(pages,LinearLayout.LayoutParams(0,-2,1f))
-        prev=button("❮",false).apply{setOnClickListener{page--;display()}}
-        next=button("❯",false).apply{setOnClickListener{page++;display()}}
-        pager.addView(prev,LinearLayout.LayoutParams(dp(45),dp(40)));pager.addView(next,LinearLayout.LayoutParams(dp(45),dp(40)).apply{leftMargin=dp(4)});box.addView(pager)
-        space(content,14);content.addView(centered("© "+today.get(Calendar.YEAR)+" Order Management System v8.7 - Enhanced Edition",11f,muted))
+        prev=button("‹",false).apply{setOnClickListener{page--;display()}}
+        next=button("›",false).apply{setOnClickListener{page++;display()}}
+        pager.addView(prev,LinearLayout.LayoutParams(dp(42),dp(38)));pager.addView(next,LinearLayout.LayoutParams(dp(42),dp(38)).apply{leftMargin=dp(6)});box.addView(pager)
+        space(content,12);analyticsBox=column();content.addView(analyticsBox)
+        chartsBox=column();content.addView(chartsBox);alertsBox=column();content.addView(alertsBox)
+        space(content,14);content.addView(centered("© "+today.get(Calendar.YEAR)+" OSR · Order Management System",11f,muted))
         search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){page=0;display()};override fun afterTextChanged(e:Editable?){} })
         sizes.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){pageSize=listOf(10,25,50)[pos];page=0;display()}}
-        ready=true;loadSection()
+        ready=true
+        if(cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display()}else loadSection()
     }
     private fun fail(e:Exception){
         if(e is SessionExpired){api.clear();showLogin();toast("Session expired. Sign in again.")}
         else toast(e.message?:"Request failed.")
     }
     private fun loadSection(){
-        if(!loggedIn)return
-        val generation=++requestGeneration;val section=active
-        loading=true;loadError=false;rows=emptyList();page=0;display();progress.visibility=View.VISIBLE;add.isEnabled=false
+        if(!loggedIn||!ready)return
+        val generation=++requestGeneration;val section=active;val group=groupKey();val yr=periodYear();val mm=monthValues[chosenMonth.coerceIn(0,11)];val isMonthly=monthly;val key=periodKey()
+        loading=true;loadError=false;fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
+        grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
+        display();progress.visibility=View.VISIBLE;add.isEnabled=false
         executor.execute{
-            try{val data=api.list(section);runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){rows=data;loading=false;progress.visibility=View.GONE;add.isEnabled=true;display()}}}
-            catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;progress.visibility=View.GONE;display();fail(e)}}}
+            try{
+                val data=try{api.dashboard(group,yr,isMonthly,mm)}catch(e:Exception){
+                    if(e.message!="Native API not deployed yet.")throw e
+                    JSONObject().put("legacy",true).put("tables",JSONObject().put(section.key,JSONArray(api.list(section))))
+                }
+                runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){
+                    dashboard=data;fullDashboard=!data.optBoolean("legacy");if(fullDashboard)cacheKey=key
+                    rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;progress.visibility=View.GONE;add.isEnabled=true
+                    renderDashboard();display()
+                }}
+            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;progress.visibility=View.GONE;display();fail(e)}}}
         }
     }
     private fun withinPeriod(obj:JSONObject):Boolean {
-        if(active.date.isEmpty()||(!monthly&&chosenYear==0))return true
-        val date=value(obj,active.date)
-        if(date.length<10)return false
-        val y=yearValues.getOrNull(chosenYear-1)?:fiscalStart
-        if(monthly){val m=monthValues[chosenMonth.coerceIn(0,11)];return date.startsWith(String.format(Locale.US,"%04d-%02d",if(m<4)y+1 else y,m))}
-        return date>="${y}-04-01"&&date<"${y+1}-04-01"
+        if(fullDashboard||active.date.isEmpty())return true
+        val d=value(obj,active.date)
+        if(d.length<10)return false
+        val y=periodYear()
+        if(monthly){val m=monthValues[chosenMonth.coerceIn(0,11)];return d.startsWith(String.format(Locale.US,"%04d-%02d",if(m<4)y+1 else y,m))}
+        return d>="${y}-04-01"&&d<"${y+1}-04-01"
     }
     private fun delivered(o:JSONObject)=value(o,"is_delivered") in setOf("1","1.0","true","True")
     private fun inStock(o:JSONObject)=delivered(o)&&o.optDouble("sell",0.0)==0.0&&o.optDouble("cash_received",0.0)==0.0
     private fun pendingCash(o:JSONObject):Double=if(delivered(o)&&value(o,"to_supply").trim().let{it.isNotEmpty()&&!it.equals("nil",true)})maxOf(0.0,o.optDouble("sell",0.0)-o.optDouble("cash_received",0.0)) else 0.0
-    private data class Metric(val title:String,val value:String,val color:Int,val filter:String="")
-    private fun stats(data:List<JSONObject>){
-        grid.removeAllViews()
-        if(loading||loadError)return
-        fun sum(k:String)=data.sumOf{it.optDouble(k,0.0)}
-        val metrics=when(active.key){
-            "orders"->listOf(Metric((if(monthly)"Monthly" else "Yearly")+" Profit",money(data.filter{it.optDouble("sell",0.0)>0}.sumOf{it.optDouble("profit_loss",0.0)}),green),
-                Metric("Total Orders",data.size.toString(),blue,"all"),Metric("Pending Orders",data.count{!delivered(it)}.toString(),amber,"pending"),
-                Metric("In Stock",data.count{inStock(it)}.toString(),teal,"stock"),Metric("Cash Pending",money(data.sumOf{pendingCash(it)}),red,"cash"))
-            "gift_cards"->{val future=Calendar.getInstance().apply{add(Calendar.DAY_OF_YEAR,7)};val end=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(future.time);listOf(
-                Metric("Total / Redeemed","${data.size} / ${data.count{it.optDouble("remaining_balance",0.0)<=0}}",blue),
-                Metric("Total Balance",money(sum("balance")),green),Metric("Remaining Balance",money(sum("remaining_balance")),blue),
-                Metric("To Expire in 7 Days",data.count{value(it,"expiry_date") in dateToday()..end&&it.optDouble("remaining_balance",0.0)>0}.toString(),Color.rgb(253,126,20)))}
-            "cash_deposits"->listOf(Metric("Total Deposits",data.size.toString(),blue),Metric("Total Amount",money(sum("deposit_amount")),blue),Metric("Average Deposit",money(if(data.isEmpty())0.0 else sum("deposit_amount")/data.size),blue))
-            "credit_cards"->listOf(Metric("Total Cards",data.size.toString(),blue),Metric("Total Card Limit",money(sum("card_limit")),green))
-            "bill_payments"->listOf(Metric("Total Payments",money(sum("payment_amount")),blue),Metric("Payments",data.size.toString(),green))
-            else->listOf(Metric(active.title,data.size.toString(),blue),Metric("Active",data.count{value(it,"status").equals("active",true)}.toString(),green))
+    private fun renderDashboard(){
+        grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews()
+        if(!fullDashboard){
+            dashboardNotice.text="Dashboard API update required for complete cards, analytics and all columns. Existing records are available."
+            dashboardNotice.visibility=View.VISIBLE
+            return
         }
-        fun card(m:Metric):View{
-            val wrap=row().apply{background=rounded(white,8);clipToOutline=true;elevation=dp(2).toFloat()}
-            wrap.addView(View(this).apply{setBackgroundColor(m.color)},LinearLayout.LayoutParams(dp(4),-1))
-            val body=column().apply{gravity=Gravity.CENTER;setPadding(dp(4),dp(8),dp(4),dp(8))}
-            body.addView(centered(m.value,20f,m.color,true));body.addView(centered(m.title.uppercase(Locale.US),11f,muted,true))
-            wrap.addView(body,LinearLayout.LayoutParams(0,-1,1f))
-            if(m.filter.isNotEmpty()){wrap.contentDescription=m.title+", "+m.value;wrap.isFocusable=true;wrap.setOnClickListener{statusFilter=if(m.filter=="all"||statusFilter==m.filter)"" else m.filter;page=0;display()}}
-            return wrap
+        val metrics=jsonRows(dashboard.optJSONArray("metrics"))
+        val colors=listOf(green,blue,amber,teal,red)
+        val icons=listOf("₹","▤","◷","▣","!")
+        val columns=if(resources.configuration.screenWidthDp>=1050)metrics.size.coerceAtLeast(1) else if(resources.configuration.screenWidthDp>=650)3 else 2
+        metrics.chunked(columns).forEachIndexed{ri,pair->
+            val r=row();pair.forEachIndexed{i,m->
+                val idx=ri*columns+i;val c=colors[idx%colors.size];val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else m.optString("value")
+                val card=row().apply{background=panelBg(9);setPadding(dp(8),dp(10),dp(8),dp(10))}
+                card.addView(centered(icons[idx%icons.size],19f,c,true).apply{background=rounded((c and 0x00ffffff) or 0x18000000,30)},LinearLayout.LayoutParams(dp(38),dp(38)).apply{rightMargin=dp(8)})
+                val body=column();body.addView(txt(m.optString("label"),11f,muted,true));body.addView(txt(value,if(value.length>12)14f else 19f,ink,true).apply{maxLines=2})
+                card.addView(body,LinearLayout.LayoutParams(0,-2,1f))
+                r.addView(card,LinearLayout.LayoutParams(0,dp(86),1f).apply{rightMargin=dp(if(i<pair.lastIndex)8 else 0)})
+                val filter=m.optString("filter")
+                if(filter.isNotEmpty()){card.isFocusable=true;card.setOnClickListener{statusFilter=if(filter=="all"||statusFilter==filter)"" else filter;page=0;display()}}
+            }
+            if(pair.size<columns)for(j in pair.size until columns)r.addView(View(this),LinearLayout.LayoutParams(0,dp(86),1f).apply{leftMargin=dp(8)})
+            grid.addView(r,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
         }
-        var start=0
-        if(metrics.size==5){grid.addView(card(metrics[0]),LinearLayout.LayoutParams(-1,dp(78)).apply{bottomMargin=dp(8)});start=1}
-        for(pair in metrics.drop(start).chunked(2)){
-            val r=row();pair.forEachIndexed{i,m->r.addView(card(m),LinearLayout.LayoutParams(0,dp(76),1f).apply{if(i==0&&pair.size>1)rightMargin=dp(8)})};grid.addView(r,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
+        val analytics=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray("cash_analytics"))
+        if(groupKey()=="orders")renderCashAnalytics(analytics)
+        val charts=jsonRows(dashboard.optJSONArray("charts"))
+        val perRow=if(resources.configuration.screenWidthDp>=900)2 else 1
+        charts.chunked(perRow).forEach{pair->
+            val r=row().apply{gravity=Gravity.TOP}
+            pair.forEachIndexed{i,d->r.addView(chartCard(d),LinearLayout.LayoutParams(0,-2,1f).apply{rightMargin=dp(if(i<pair.lastIndex)8 else 0)})}
+            chartsBox.addView(r,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
         }
+        val alerts=dashboard.optJSONArray("alerts")
+        if(alerts!=null&&alerts.length()>0){
+            val box=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
+            box.addView(txt("Alerts & reminders",16f,ink,true));space(box,6)
+            for(i in 0 until alerts.length())box.addView(txt(alerts.optString(i),13f,muted).apply{setPadding(0,dp(8),0,dp(8))})
+            alertsBox.addView(box);space(alertsBox,10)
+        }
+    }
+    private fun chartCard(data:JSONObject):LinearLayout{
+        val box=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
+        box.addView(txt(data.optString("title"),15f,ink,true));space(box,8)
+        val surface=column();box.addView(surface)
+        fun render(d:JSONObject,filter:String=""){
+            surface.removeAllViews()
+            val labels=d.optJSONArray("labels")?:JSONArray()
+            val series=jsonRows(d.optJSONArray("datasets")).filter{filter.isEmpty()||it.optString("label")==filter}
+            val chart=DashboardChart(this,labels,series,data.optString("type"),blue,ink,muted)
+            surface.addView(chart,LinearLayout.LayoutParams(-1,dp(220)))
+            val points=series.sumOf{(it.optJSONArray("data")?:JSONArray()).length()}
+            if(points==0)surface.addView(centered("No data for this period",13f,muted))
+            // Accessible exact legend values, rather than forcing users to read the graph.
+            if(data.optString("type")=="donut"&&series.size==1){
+                val values=series[0].optJSONArray("data")?:JSONArray()
+                for(i in 0 until labels.length()){
+                    val r=row();r.addView(txt("●",12f,DashboardChart.palette[i%DashboardChart.palette.size]),LinearLayout.LayoutParams(dp(20),-2))
+                    r.addView(txt(labels.optString(i),12f,muted),LinearLayout.LayoutParams(0,-2,1f));r.addView(txt(money(values.optDouble(i,0.0)),12f,ink,true));surface.addView(r,LinearLayout.LayoutParams(-1,dp(30)))
+                }
+            }else{
+                series.forEachIndexed{i,ds->val a=ds.optJSONArray("data")?:JSONArray();val total=(0 until a.length()).sumOf{a.optDouble(it,0.0)}
+                    val line=row();line.addView(txt("●",12f,DashboardChart.palette[i%DashboardChart.palette.size]),LinearLayout.LayoutParams(dp(20),-2));line.addView(txt(ds.optString("label"),12f,muted),LinearLayout.LayoutParams(0,-2,1f));line.addView(txt(money(total),12f,ink,true));surface.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+                }
+                if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View data",false).apply{setOnClickListener{
+                    val values=(0 until labels.length()).map{j->labels.optString(j)+"\n"+series.joinToString("\n"){it.optString("label")+": "+money(it.optJSONArray("data")?.optDouble(j,0.0)?:0.0)}}.toTypedArray()
+                    AlertDialog.Builder(this@MainActivity).setTitle(data.optString("title")).setItems(values){_,_->}.setPositiveButton("Close",null).show()
+                }})
+            }
+        }
+        if(data.optString("type")=="cashback"){
+            val periods=data.optJSONObject("periods")?:JSONObject()
+            val choices=listOf("monthly","quarterly","yearly");var selected=0
+            val list=spinner(listOf("Monthly","Quarterly","Yearly"),0)
+            val cardList=linkedSetOf<String>();choices.forEach{key->jsonRows(periods.optJSONObject(key)?.optJSONArray("datasets")).forEach{cardList.add(it.optString("label"))}}
+            val cardOptions=listOf("All cards")+cardList.toList();val card=spinner(cardOptions,0)
+            box.addView(list,1,LinearLayout.LayoutParams(-1,dp(42)));box.addView(card,2,LinearLayout.LayoutParams(-1,dp(42)))
+            fun refreshChart(){selected=list.selectedItemPosition.coerceIn(0,2);render(periods.optJSONObject(choices[selected])?:JSONObject(),cardOptions.getOrNull(card.selectedItemPosition)?.takeIf{it!="All cards"}?:"")}
+            val listener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){refreshChart()}}
+            list.onItemSelectedListener=listener;card.onItemSelectedListener=listener;refreshChart()
+        }else render(data)
+        return box
+    }
+    private fun renderCashAnalytics(data:List<JSONObject>){
+        analyticsBox.removeAllViews()
+        val box=column().apply{background=panelBg();setPadding(dp(10),dp(10),dp(10),dp(10))}
+        box.addView(txt("Stock Out & Cash Analytics",16f,ink,true));space(box,8)
+        val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
+        val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
+        val hd=row().apply{setBackgroundColor(Color.rgb(241,245,249))};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp(44)))};grid.addView(hd)
+        analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
+        for(r in data.subList(start,end)){
+            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
+            grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        }
+        if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
+        box.addView(scroll);val pager=row();pager.addView(txt(if(data.isEmpty())"0 entries" else "${start+1}–$end of ${data.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}});pager.addView(button("›",false).apply{isEnabled=end<data.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}});box.addView(pager)
+        analyticsBox.addView(box);space(analyticsBox,12)
     }
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
     private fun columns():List<Col> = when(active.key){
-        "orders"->listOf(Col("platform","Platform"),Col("order_number","Order #",140),Col("model_number","Model",165),Col("purchase","Purchase (₹)",120,true,true),Col("sell","Sell (₹)",120,true,true),Col("profit_loss","Profit/Loss (₹)",130,true,true),Col("payment_mode","Payment Mode",165),Col("order_date","Order Date",125,false,true),Col("order_delivered","Delivery Date",125,false,true),Col("to_supply","To Supply"),Col("cash_received","Cash Received (₹)",145,true,true),Col("is_delivered","Delivery Status",135))
-        "gift_cards"->listOf(Col("brand","Brand"),Col("expiry_date","Expiry Date",125,false,true),Col("balance","Balance (₹)",120,true,true),Col("remaining_balance","Remaining (₹)",130,true,true),Col("gc_platform","App/Website",145),Col("gc_percent","Discount (%)"),Col("spent","Spent (₹)",120,true,true),Col("redeem_status","Redeem Status"))
-        "bank_accounts"->listOf(Col("bank_account_name","Bank Name",145),Col("holder_name","Account Holder",160),Col("ifsc_code","IFSC Code"),Col("status","Status"))
-        "cash_deposits"->listOf(Col("bank_name","Bank Name",150),Col("deposit_amount","Amount (₹)",130,true,true),Col("transaction_id","Transaction/Reference Number",200),Col("deposit_date","Deposit Date",135,false,true))
-        "debit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_number","Card Number"),Col("status","Status"))
-        "credit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_limit","Card Limit (₹)",130,true,true),Col("card_number","Card Number"),Col("statement_date","Stmt Date"),Col("status","Status"))
-        else->listOf(Col("bank_name","Bank Name",145),Col("debit_by","Debit By"),Col("transaction_id","Reference #",150),Col("app_name","App"),Col("order_id","Order ID",140),Col("payment_amount","Amount (₹)",130,true,true),Col("payment_date","Date",130,false,true))
+        "orders"->listOf(Col("platform","Platform"),Col("order_number","Order #",140),Col("model_number","Model",165),Col("imei_number","IMEI",155),Col("purchase","Purchase (₹)",120,true,true),Col("sell","Sell (₹)",120,true,true),Col("profit_loss","Profit/Loss (₹)",130,true,true),Col("tpc","TPC",100),Col("payment_mode","Payment Mode",165),Col("spent","Spent (₹)",120,true,true),Col("order_date","Order Date",125,false,true),Col("order_delivered","Delivery Date",125,false,true),Col("mobile_number","Mobile Number",145),Col("files","Files",115),Col("to_supply","To Supply"),Col("cash_received","Cash Received (₹)",145,true,true),Col("memo","Memo",190),Col("is_delivered","Delivery Status",135))
+        "gift_cards"->listOf(Col("brand","Brand"),Col("voucher_number","Voucher Number",150),Col("voucher_pin","PIN",130),Col("expiry_date","Expiry Date",125,false,true),Col("balance","Balance (₹)",120,true,true),Col("remaining_balance","Remaining (₹)",130,true,true),Col("gc_platform","App/Website",145),Col("gc_percent","Discount (%)"),Col("mobile_number","Mobile",130),Col("gc_payment_mode","Bank Account/Card",150),Col("display_spent","Spent (₹)",120,true,true),Col("redeem_status","Redeem Status"))
+        "bank_accounts"->listOf(Col("bank_account_name","Bank Name",145),Col("holder_name","Account Holder",160),Col("account_number","Account Number",140),Col("ifsc_code","IFSC Code"),Col("status","Status"),Col("total_deposits","Total Deposits",135,true,true),Col("deposit_count","Deposit Count",125),Col("statement","Statement",135),Col("updated_at","Updated At",140))
+        "cash_deposits"->listOf(Col("bank_name","Bank Name",150),Col("holder_name","Holder",155),Col("account_number","Account Number",140),Col("ifsc_code","IFSC Code"),Col("deposit_amount","Amount (₹)",130,true,true),Col("transaction_id","Transaction/Reference Number",200),Col("deposit_date","Deposit Date",135,false,true))
+        "debit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_number","Card Number"),Col("total_spends","Spends",130,true,true),Col("status","Status"),Col("updated_at","Updated At",140))
+        "credit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_limit","Card Limit (₹)",130,true,true),Col("card_number","Card Number"),Col("statement_date","Stmt / Due",170),Col("total_payments","Total Payments",145,true,true),Col("payment_count","Payment Count",125),Col("status","Status"),Col("statement","Statement",135),Col("updated_at","Updated At",140))
+        else->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Holder",135),Col("card_number","Card #",115),Col("debit_by","Debit By",190),Col("transaction_id","Reference #",150),Col("app_name","App"),Col("order_id","Order ID",140),Col("payment_amount","Amount (₹)",130,true,true),Col("screenshots","Screenshots",130),Col("payment_date","Date",130,false,true))
+    }
+    private fun openLinks(arr:JSONArray?){
+        val items=jsonRows(arr);if(items.isEmpty())return
+        AlertDialog.Builder(this).setTitle("Files").setItems(items.map{it.optString("name","Drive file")}.toTypedArray()){_,i->
+            val link=items[i].optString("link");val u=Uri.parse(link)
+            if(u.scheme=="https"&&u.host in listOf("drive.google.com","docs.google.com"))runCatching{startActivity(Intent(Intent.ACTION_VIEW,u))}
+        }.setNegativeButton("Close",null).show()
     }
     private fun display(){
         if(!ready||!loggedIn)return
         val base=rows.filter{withinPeriod(it)}
-        stats(base)
         val q=search.text.toString().lowercase(Locale.ROOT)
-        val cols=columns();val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
-        var filtered=base.filter{(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q))&&when(statusFilter){"pending"->!delivered(it);"stock"->inStock(it);"cash"->pendingCash(it)>0;else->true}}
+        val cols=columns().filter{monthly||it.k!="statement"};val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
+        var filtered=base.filter{(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q))&&when(statusFilter){
+            "pending"->!delivered(it);"stock"->inStock(it);"cash"->pendingCash(it)>0
+            "available"->it.optDouble("remaining_balance",0.0)>0&& !value(it,"redeem_status").equals("Redeemed",true)
+            "redeemed"->value(it,"redeem_status").equals("Redeemed",true)||it.optDouble("remaining_balance",0.0)<=0
+            "active"->value(it,"status").ifBlank{"Active"}.equals("Active",true);"closed"->value(it,"status").equals("Closed",true);else->true}}
         if(sort!=null){filtered=if(sort.num)filtered.sortedBy{it.optDouble(sort.k,0.0)} else filtered.sortedBy{value(it,sort.k)};if(sortDesc)filtered=filtered.reversed()}
         visibleRows=filtered
         page=page.coerceIn(0,maxOf(0,(filtered.size-1)/pageSize))
         val first=page*pageSize;val last=minOf(first+pageSize,filtered.size)
         val offset=tableScroll.scrollX;table.removeAllViews()
-        val header=row().apply{setBackgroundColor(blue)}
-        for(c in cols){header.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,white,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(46)))}
-        header.addView(centered("Actions",12f,white,true),LinearLayout.LayoutParams(dp(105),dp(46)));table.addView(header)
+        summary.text=active.title+"  ·  "+filtered.size
+        val heading=row().apply{setBackgroundColor(Color.rgb(241,245,249))}
+        for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(44)))}
+        heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(44)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
-            val tr=row().apply{setBackgroundColor(if(index%2==0)white else Color.rgb(245,245,245))}
+            val tr=row().apply{setBackgroundColor(if(index%2==0)white else Color.rgb(248,250,252))}
             for(c in cols){
-                var v=value(obj,c.k);if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending";if(c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
+                val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
+                var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
+                if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
+                if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
                 if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
-                val color=when{c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else navy;else->ink}
-                tr.addView(centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(dp(c.w),dp(52)))
+                if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
+                val color=when{fileCol->blue;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
+                val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(7),dp(7),dp(7));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
+                if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openLinks(arr)}}
+                else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
+                tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp(56)))
             }
-            tr.addView(button("Edit",false).apply{setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(105),dp(44)))
-            tr.setOnClickListener{openForm(value(obj,active.id))};table.addView(tr)
+            tr.addView(button("Edit",false).apply{setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(94),dp(42)))
+            table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Tap Refresh." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
         tableScroll.post{tableScroll.scrollTo(offset,0)}
@@ -625,7 +779,7 @@ class MainActivity: Activity() {
             }
         }
         val scroll=ScrollView(this).apply{addView(box)}
-        val dialog=AlertDialog.Builder(this).setCustomTitle(txt((if(key==null)"Add " else "Edit ")+section.title,18f,white,true).apply{setBackgroundColor(blue);setPadding(dp(18),dp(14),dp(18),dp(14))}).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).apply{
+        val dialog=AlertDialog.Builder(this).setCustomTitle(txt((if(key==null)"Add " else "Edit ")+section.title,18f,ink,true).apply{setBackgroundColor(white);setPadding(dp(18),dp(14),dp(18),dp(14))}).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).apply{
             if(key!=null)setNeutralButton("Delete",null)
         }.create()
         dialog.setOnDismissListener{pendingFileField=null;pendingFiles=null;pendingFileLabel=null}
