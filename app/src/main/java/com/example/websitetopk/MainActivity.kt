@@ -246,6 +246,21 @@ class MainActivity: Activity() {
         else->"Credit Card & Bill Payments"
     }
     private fun groupSections()=sections.filter{groupTitle(it)==groupTitle()}
+    private fun sectionTitle(s:Section=active)=when(s.key){
+        "orders"->"Orders Management";"gift_cards"->"Gift Card Management";else->s.title
+    }
+    private fun sectionIcon(s:Section=active)=when(s.key){
+        "orders"->"orders";"gift_cards"->"gift";"bank_accounts"->"bank";"cash_deposits"->"money";else->"card"
+    }
+    // Website-style gold section bars, adapted to the compact native layout.
+    private fun sectionHeader(title:String,glyph:String,tail:TextView?=null):LinearLayout=row().apply{
+        background=gradient();minimumHeight=dp(44);setPadding(dp(12),dp(10),dp(12),dp(10))
+        val symbol=ImageView(this@MainActivity).apply{setImageDrawable(icon(glyph,white,19));scaleType=ImageView.ScaleType.CENTER_INSIDE;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
+        addView(symbol,LinearLayout.LayoutParams(dp(21),dp(21)).apply{rightMargin=dp(9)})
+        val heading=txt(title,16f,white,true).apply{if(android.os.Build.VERSION.SDK_INT>=28)isAccessibilityHeading=true}
+        addView(heading,LinearLayout.LayoutParams(0,-2,1f))
+        if(tail!=null)addView(tail,LinearLayout.LayoutParams(-2,-2).apply{leftMargin=dp(8)})
+    }
     private fun header(menu:Boolean):LinearLayout {
         val top=row().apply{setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(white)}
         if(menu)top.addView(button("",false).apply{withIcon("menu");gravity=Gravity.CENTER;setPadding(dp(13),0,dp(13),0);contentDescription="Open navigation";setOnClickListener{toggleDrawer()}},LinearLayout.LayoutParams(dp(46),dp(44)).apply{rightMargin=dp(10)})
@@ -288,9 +303,12 @@ class MainActivity: Activity() {
     private fun loginInput(h:String,iconName:String,type:Int):LoginField {
         val subtle=Color.rgb(98,108,113);val fill=Color.WHITE;val dark=Color.rgb(15,23,42)
         val container=FrameLayout(this)
+        val isPassword=(type and InputType.TYPE_MASK_VARIATION)==InputType.TYPE_TEXT_VARIATION_PASSWORD
         val input=EditText(this).apply{
-            inputType=type;setSingleLine(true);textSize=13f;setTextColor(dark);setHintTextColor(Color.TRANSPARENT)
-            hint=h;setPadding(dp(11),dp(15),dp(11),0)
+            setSingleLine(true);inputType=type
+            if(isPassword)transformationMethod=android.text.method.PasswordTransformationMethod.getInstance()
+            textSize=13f;setTextColor(dark);setHintTextColor(Color.TRANSPARENT)
+            hint=h;setPadding(dp(11),dp(15),dp(if(isPassword)54 else 11),0)
             setBackgroundColor(Color.TRANSPARENT);includeFontPadding=false
             isSaveEnabled=false
             if(android.os.Build.VERSION.SDK_INT>=26)importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
@@ -301,6 +319,25 @@ class MainActivity: Activity() {
         val label=txt(h,13f,subtle).apply{textSize=13f;includeFontPadding=false}
         labelRow.addView(label)
         container.addView(labelRow,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply{leftMargin=dp(11)})
+        if(isPassword){
+            var revealed=false
+            val toggle=ImageButton(this).apply{
+                background=rounded(Color.TRANSPARENT,6);setPadding(dp(12),dp(12),dp(12),dp(12))
+                scaleType=ImageView.ScaleType.CENTER_INSIDE
+                isFocusable=true;isClickable=true;contentDescription="Show password"
+                setImageDrawable(icon("eye",gold,20))
+            }
+            toggle.setOnClickListener{
+                val start=input.selectionStart.coerceIn(0,input.length())
+                val end=input.selectionEnd.coerceIn(0,input.length())
+                revealed=!revealed
+                input.transformationMethod=if(revealed)null else android.text.method.PasswordTransformationMethod.getInstance()
+                input.setSelection(start,end)
+                toggle.setImageDrawable(icon(if(revealed)"eye_off" else "eye",gold,20))
+                toggle.contentDescription=if(revealed)"Hide password" else "Show password"
+            }
+            container.addView(toggle,FrameLayout.LayoutParams(dp(48),-1,Gravity.END or Gravity.CENTER_VERTICAL))
+        }
         val feedback=txt("",11f,red).apply{setPadding(dp(2),dp(3),0,0);visibility=View.GONE}
         var invalid=false
         fun update(showError:Boolean){
@@ -504,7 +541,7 @@ class MainActivity: Activity() {
         add=button(when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{withIcon("plus",goldLight);setOnClickListener{openForm(null)}}
         actions.addView(refresh,LinearLayout.LayoutParams(0,dp(42),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
         val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
-        summary=txt(active.title,17f,ink,true).apply{setPadding(dp(14),dp(13),dp(14),dp(5))};box.addView(summary)
+        summary=txt("",12f,white,true);box.addView(sectionHeader(sectionTitle(),sectionIcon(),summary),LinearLayout.LayoutParams(-1,-2))
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
         search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=12f;typeface=uiFont();includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
         val sizes=spinner(listOf("10","25","50"),0)
@@ -592,9 +629,18 @@ class MainActivity: Activity() {
                 else->"orders"
             }
         }
-        val columns=if(resources.configuration.screenWidthDp>=1050)metrics.size.coerceAtLeast(1) else if(resources.configuration.screenWidthDp>=650)3 else 2
-        metrics.chunked(columns).forEach{pair->
-            val r=row();pair.forEachIndexed{i,m->
+        val width=resources.configuration.screenWidthDp
+        val five=metrics.size==5
+        val columns=if(five){if(width>=1050)4 else 2}else if(width>=1050)metrics.size.coerceAtLeast(1) else if(width>=650)3 else 2
+        val metricRows=if(five)listOf(metrics.take(1))+metrics.drop(1).chunked(columns) else metrics.chunked(columns)
+        metricRows.forEachIndexed{index,pair->
+            val centeredFirst=five&&index==0
+            val r=row()
+            if(centeredFirst){
+                r.setPadding(dp((columns-1)*4),0,dp((columns-1)*4),0)
+                r.addView(Space(this),LinearLayout.LayoutParams(0,1,(columns-1)/2f))
+            }
+            pair.forEachIndexed{i,m->
                 val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else m.optString("value")
                 val card=row().apply{background=panelBg(9);minimumHeight=dp(76);setPadding(dp(8),dp(9),dp(8),dp(9))}
                 val badge=ImageView(this).apply{
@@ -608,7 +654,8 @@ class MainActivity: Activity() {
                 val filter=m.optString("filter")
                 if(filter.isNotEmpty()){card.isFocusable=true;card.setOnClickListener{statusFilter=if(filter=="all"||statusFilter==filter)"" else filter;page=0;display()}}
             }
-            if(pair.size<columns)for(j in pair.size until columns)r.addView(View(this),LinearLayout.LayoutParams(0,dp(76),1f).apply{leftMargin=dp(8)})
+            if(centeredFirst)r.addView(Space(this),LinearLayout.LayoutParams(0,1,(columns-1)/2f))
+            else if(pair.size<columns)for(j in pair.size until columns)r.addView(View(this),LinearLayout.LayoutParams(0,dp(76),1f).apply{leftMargin=dp(8)})
             grid.addView(r,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
         }
         val analytics=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray("cash_analytics"))
@@ -629,9 +676,10 @@ class MainActivity: Activity() {
         }
     }
     private fun chartCard(data:JSONObject):LinearLayout{
-        val box=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
-        box.addView(txt(data.optString("title"),15f,ink,true));space(box,8)
-        val surface=column();box.addView(surface)
+        val box=column().apply{background=panelBg();clipToOutline=true}
+        box.addView(sectionHeader(data.optString("title"),"trend"),LinearLayout.LayoutParams(-1,-2))
+        val body=column().apply{setPadding(dp(12),dp(10),dp(12),dp(12))};box.addView(body)
+        val surface=column();body.addView(surface)
         fun render(d:JSONObject,filter:String=""){
             surface.removeAllViews()
             val labels=d.optJSONArray("labels")?:JSONArray()
@@ -663,7 +711,7 @@ class MainActivity: Activity() {
             val list=spinner(listOf("Monthly","Quarterly","Yearly"),0)
             val cardList=linkedSetOf<String>();choices.forEach{key->jsonRows(periods.optJSONObject(key)?.optJSONArray("datasets")).forEach{cardList.add(it.optString("label"))}}
             val cardOptions=listOf("All cards")+cardList.toList();val card=spinner(cardOptions,0)
-            box.addView(list,1,LinearLayout.LayoutParams(-1,dp(42)));box.addView(card,2,LinearLayout.LayoutParams(-1,dp(42)))
+            body.addView(list,0,LinearLayout.LayoutParams(-1,dp(42)));body.addView(card,1,LinearLayout.LayoutParams(-1,dp(42)))
             fun refreshChart(){selected=list.selectedItemPosition.coerceIn(0,2);render(periods.optJSONObject(choices[selected])?:JSONObject(),cardOptions.getOrNull(card.selectedItemPosition)?.takeIf{it!="All cards"}?:"")}
             val listener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){refreshChart()}}
             list.onItemSelectedListener=listener;card.onItemSelectedListener=listener;refreshChart()
@@ -672,8 +720,9 @@ class MainActivity: Activity() {
     }
     private fun renderCashAnalytics(data:List<JSONObject>){
         analyticsBox.removeAllViews()
-        val box=column().apply{background=panelBg();setPadding(dp(10),dp(10),dp(10),dp(10))}
-        box.addView(txt("Stock Out & Cash Analytics",16f,ink,true));space(box,8)
+        val box=column().apply{background=panelBg();clipToOutline=true}
+        box.addView(sectionHeader("Stock Out & Cash Analytics","trend"),LinearLayout.LayoutParams(-1,-2))
+        val body=column().apply{setPadding(dp(10),dp(8),dp(10),dp(10))};box.addView(body)
         val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
         val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
         val hd=row().apply{setBackgroundColor(Color.rgb(241,245,249))};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp(40)))};grid.addView(hd)
@@ -683,7 +732,7 @@ class MainActivity: Activity() {
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
-        box.addView(scroll);val pager=row();pager.addView(txt(if(data.isEmpty())"0 entries" else "${start+1}–$end of ${data.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}});pager.addView(button("›",false).apply{isEnabled=end<data.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}});box.addView(pager)
+        body.addView(scroll);val pager=row();pager.addView(txt(if(data.isEmpty())"0 entries" else "${start+1}–$end of ${data.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}});pager.addView(button("›",false).apply{isEnabled=end<data.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}});body.addView(pager)
         analyticsBox.addView(box);space(analyticsBox,12)
     }
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
@@ -718,7 +767,7 @@ class MainActivity: Activity() {
         page=page.coerceIn(0,maxOf(0,(filtered.size-1)/pageSize))
         val first=page*pageSize;val last=minOf(first+pageSize,filtered.size)
         val offset=tableScroll.scrollX;table.removeAllViews()
-        summary.text=active.title+"  ·  "+filtered.size
+        summary.text=filtered.size.toString()
         val heading=row().apply{setBackgroundColor(Color.rgb(241,245,249))}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(40)))}
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(40)));table.addView(heading)

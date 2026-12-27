@@ -17,3 +17,6 @@ Refined compact native typography with regular/medium sans-serif weights, gold o
 
 ## Version 1.2.2
 All former purple accents now use accessible dark gold: login header/gradient/footer, selected navigation, tabs, filter chips, primary controls, native control tint, focus rings and links. Cream secondary backgrounds replace lavender. Navy sidebar and semantic success/error/information colors remain. CI reads the current version from config/defaults.properties. No backend changes.
+
+## Version 1.2.3
+Password input explicitly uses masked transformation by default, with an accessible eye/eye-off toggle that does not change the password keyboard mode. Exactly five summary cards render the first centered with the remaining cards in balanced rows. The native data tables and chart cards use gold, icon-led section bars and the website template titles (Orders Management, Stock Out & Cash Analytics, Gift Card Management, Bank Accounts, Debit Cards, Cash Deposits, Credit Cards, Bill Payments, and the seven chart headings). Existing API/logic is unchanged.

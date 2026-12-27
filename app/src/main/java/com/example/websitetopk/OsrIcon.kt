@@ -27,6 +27,11 @@ class OsrIcon(private val name:String, color:Int, private val sizePx:Int):Drawab
             canvas.drawPath(p,pen)
         }
         when(name){
+            "eye","eye_off"->{
+                val shape=Path().apply{moveTo(2f,12f);cubicTo(7f,4f,17f,4f,22f,12f);cubicTo(17f,20f,7f,20f,2f,12f);close()}
+                canvas.drawPath(shape,pen);canvas.drawCircle(12f,12f,3f,pen)
+                if(name=="eye_off")line(4f,4f,20f,20f)
+            }
             "menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
             "orders"->{rect(5f,3f,19f,21f);for(y in listOf(8f,12f,16f)){line(8f,y,10f,y);line(12f,y,16f,y)}}
             "gift"->{rect(3f,9f,21f,13f,1f);rect(5f,13f,19f,21f);line(12f,9f,12f,21f);canvas.drawOval(6f,3f,12f,9f,pen);canvas.drawOval(12f,3f,18f,9f,pen)}
