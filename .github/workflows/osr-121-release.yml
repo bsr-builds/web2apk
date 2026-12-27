@@ -1,0 +1,25 @@
+name: Publish signed OSR 1.2.1
+on:
+  push:
+    branches: ["release/osr-native-v1.2.1"]
+    paths:
+      - '.github/workflows/osr-121-release.yml'
+      - 'release-assets/OSR-native-v1.2.1.apk'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify signed APK checksum
+        run: |
+          echo '4ad7b377e189d09666695fd77720eca0eca98f1c51db49cb7bf3b1cf55d132d1  release-assets/OSR-native-v1.2.1.apk' | sha256sum -c -
+      - name: Publish official signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create osr-native-v1.2.1 'release-assets/OSR-native-v1.2.1.apk' --repo "$GITHUB_REPOSITORY" --target 0edf269446db308273f31c4f5c7a3cf88530ad3e --title 'OSR Native v1.2.1' --notes 'Official signed Android APK. Compact Tailwind-inspired typography, golden outline icons and golden chart palette. Package com.osr.app; versionCode 5. Server data and API unchanged. SHA-256: 4ad7b377e189d09666695fd77720eca0eca98f1c51db49cb7bf3b1cf55d132d1.'
+          gh release view osr-native-v1.2.1 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft
