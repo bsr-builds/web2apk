@@ -246,40 +246,147 @@ class MainActivity: Activity() {
         root=column().apply{setBackgroundColor(bg);fitsSystemWindows=true}
         setContentView(root);return root
     }
+    // Native reconstruction of OSR templates/login.html and static/css/style.css.
+    private fun loginIcon(name:String,color:Int):ImageView=ImageView(this).apply{
+        val res=resources.getIdentifier("osr_login_"+name,"drawable",packageName)
+        if(res!=0)setImageResource(res)
+        imageTintList=android.content.res.ColorStateList.valueOf(color)
+        scaleType=ImageView.ScaleType.FIT_CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private fun loginText(value:String,size:Float,color:Int,bold:Boolean=false)=centered(value,size,color,bold).apply{
+        includeFontPadding=false;typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL)
+    }
+    private data class LoginField(val box:FrameLayout,val input:EditText,val feedback:TextView,val refresh:(Boolean)->Unit)
+    private fun loginInput(h:String,iconName:String,type:Int):LoginField {
+        val subtle=Color.rgb(98,108,113);val fill=Color.rgb(255,255,253);val dark=Color.rgb(19,52,59)
+        val container=FrameLayout(this)
+        val input=EditText(this).apply{
+            inputType=type;setSingleLine(true);textSize=13f;setTextColor(dark);setHintTextColor(Color.TRANSPARENT)
+            hint=h;setPadding(dp(11),dp(15),dp(11),0)
+            setBackgroundColor(Color.TRANSPARENT);includeFontPadding=false
+            isSaveEnabled=false
+            if(android.os.Build.VERSION.SDK_INT>=26)importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        container.addView(input,FrameLayout.LayoutParams(-1,-1))
+        val labelRow=row().apply{gravity=Gravity.CENTER_VERTICAL;isClickable=false;isFocusable=false;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS}
+        val symbol=loginIcon(iconName,subtle);labelRow.addView(symbol,LinearLayout.LayoutParams(dp(13),dp(13)).apply{rightMargin=dp(7)})
+        val label=txt(h,13f,subtle).apply{includeFontPadding=false}
+        labelRow.addView(label)
+        container.addView(labelRow,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply{leftMargin=dp(11)})
+        val feedback=txt("",11f,red).apply{setPadding(dp(2),dp(3),0,0);visibility=View.GONE}
+        var invalid=false
+        fun update(showError:Boolean){
+            invalid=showError
+            val raised=input.hasFocus()||input.text.isNotEmpty()
+            val lp=labelRow.layoutParams as FrameLayout.LayoutParams
+            lp.topMargin=dp(if(raised)7 else 17);labelRow.layoutParams=lp
+            label.textSize=if(raised)10f else 13f
+            symbol.layoutParams=LinearLayout.LayoutParams(dp(if(raised)10 else 13),dp(if(raised)10 else 13)).apply{rightMargin=dp(7)}
+            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())blue else Color.rgb(220,216,210))}
+        }
+        input.setOnFocusChangeListener{_,_->update(invalid)}
+        input.addTextChangedListener(object:TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(invalid){feedback.visibility=View.GONE;update(false)}else update(invalid)}
+            override fun afterTextChanged(e:Editable?){}
+        })
+        update(false)
+        return LoginField(container,input,feedback,{update(it)})
+    }
     private fun showLogin(){
         loggedIn=false;ready=false;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null
-        setRoot();root.addView(header(false),LinearLayout.LayoutParams(-1,dp(72)))
-        val scroll=ScrollView(this).apply{isFillViewport=true}
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val wrap=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(dp(20),dp(24),dp(20),dp(24));background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(bg,Color.rgb(233,236,239)))}
-        scroll.addView(wrap,FrameLayout.LayoutParams(-1,-1))
-        val card=column().apply{background=rounded(white,20);clipToOutline=true;elevation=dp(8).toFloat()}
-        wrap.addView(card,LinearLayout.LayoutParams(minOf(resources.displayMetrics.widthPixels-dp(40),dp(450)),-2))
-        val banner=column().apply{background=gradient();gravity=Gravity.CENTER;setPadding(dp(20),dp(24),dp(20),dp(24))}
-        banner.addView(centered("◈",46f,white,true));banner.addView(centered("Welcome Back!",25f,white,true))
-        space(banner,8);banner.addView(centered("OMS v8.7 Enhanced",13f,white,true).apply{background=rounded(0x33ffffff,20);setPadding(dp(15),dp(5),dp(15),dp(5))})
+        setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
+        val compact=resources.configuration.screenWidthDp<=576
+        val rem=13f
+        val scroll=ScrollView(this).apply{isFillViewport=true;isVerticalScrollBarEnabled=false}
+        root.addView(scroll,LinearLayout.LayoutParams(-1,-1))
+        val pageColumn=column().apply{setBackgroundColor(Color.rgb(252,252,249))}
+        scroll.addView(pageColumn,FrameLayout.LayoutParams(-1,-2))
+        val top=row().apply{setPadding(dp(20),0,dp(20),0);setBackgroundColor(blue);elevation=dp(4).toFloat()}
+        val left=FrameLayout(this)
+        val logo=loginIcon("boxes_stacked",white).apply{background=rounded(0x33ffffff,12);setPadding(dp(12),dp(8),dp(12),dp(8))}
+        left.addView(logo,FrameLayout.LayoutParams(dp(45),dp(40),Gravity.CENTER))
+        top.addView(left,LinearLayout.LayoutParams(dp(60),-1))
+        val middle=column().apply{gravity=Gravity.CENTER}
+        middle.addView(loginText("Order Management System",if(compact)rem else 19.5f,white,true))
+        middle.addView(loginText("Version 8.7 - Enhanced Edition",9.1f,white).apply{alpha=0.8f})
+        top.addView(middle,LinearLayout.LayoutParams(0,-1,1f));top.addView(View(this),LinearLayout.LayoutParams(dp(60),-1))
+        pageColumn.addView(top,LinearLayout.LayoutParams(-1,dp(80)))
+        val main=column().apply{gravity=Gravity.CENTER;setPadding(dp(10),dp(15),dp(10),dp(15))}
+        pageColumn.addView(main,LinearLayout.LayoutParams(-1,-2,1f))
+        val wrap=column().apply{gravity=Gravity.CENTER;setPadding(dp(20),dp(20),dp(20),dp(20));background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(248,249,250),Color.rgb(233,236,239)))}
+        main.addView(wrap,LinearLayout.LayoutParams(-1,-2,1f))
+        val card=column().apply{background=rounded(white,20);clipToOutline=true;elevation=dp(11).toFloat()}
+        val widthDp=(resources.configuration.screenWidthDp-60).coerceIn(240,450)
+        wrap.addView(card,LinearLayout.LayoutParams(dp(widthDp),-2))
+        val banner=column().apply{background=gradient();gravity=Gravity.CENTER;setPadding(dp(20),dp(30),dp(20),dp(30))}
+        val shield=loginIcon("shield_halved",white)
+        banner.addView(shield,LinearLayout.LayoutParams(dp(if(compact)33 else 39),dp(if(compact)33 else 39)))
+        space(banner,15)
+        banner.addView(loginText("WELCOME BACK!",if(compact)19.5f else 23.4f,white,true).apply{letterSpacing=0.09f})
+        space(banner,10)
+        banner.addView(loginText("OMS v8.7 Enhanced",11.05f,white,true).apply{background=rounded(0x33ffffff,20);setPadding(dp(15),dp(5),dp(15),dp(5))})
         card.addView(banner)
-        val panel=column().apply{setPadding(dp(20),dp(26),dp(20),dp(22))}
-        card.addView(panel)
-        panel.addView(centered("Order Management System",17f,ink,true))
-        panel.addView(centered("Please enter your credentials to access the dashboard",13f,muted).apply{setPadding(0,dp(6),0,dp(18))})
-        fun loginField(h:String,type:Int)=EditText(this).apply{hint=h;inputType=type;setSingleLine(true);textSize=14f;background=fieldBackground();setPadding(dp(12),dp(8),dp(12),dp(8))}
-        val email=loginField("Email Address",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        val password=loginField("Password",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        panel.addView(email,LinearLayout.LayoutParams(-1,dp(54)));space(panel,12);panel.addView(password,LinearLayout.LayoutParams(-1,dp(54)))
-        val sign=button("Sign In").apply{background=gradient(12);textSize=16f}
-        panel.addView(sign,LinearLayout.LayoutParams(-1,dp(50)).apply{topMargin=dp(18)})
-        val status=centered("",13f,red);panel.addView(status)
-        sign.setOnClickListener{
-            val user=email.text.toString().trim();val pass=password.text.toString()
-            if(user.isBlank()||pass.isBlank()){status.text="Email and password required.";return@setOnClickListener}
-            sign.isEnabled=false;sign.text="Authenticating…";status.text="Please wait while we verify your credentials"
+        val panel=column().apply{setPadding(dp(if(compact)20 else 30),dp(if(compact)30 else 40),dp(if(compact)20 else 30),dp(if(compact)30 else 40))}
+        card.addView(panel,LinearLayout.LayoutParams(-1,-2))
+        panel.addView(loginText("ORDER MANAGEMENT SYSTEM",14f,Color.rgb(31,33,33),true).apply{letterSpacing=0.08f})
+        space(panel,8)
+        panel.addView(loginText("Please enter your credentials to access the dashboard",13f,muted).apply{setLineSpacing(dp(2).toFloat(),1f)})
+        space(panel,30)
+        val email=loginInput("Email Address","envelope",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val password=loginInput("Password","lock",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        password.input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        email.input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+        panel.addView(email.box,LinearLayout.LayoutParams(-1,dp(50)));panel.addView(email.feedback);space(panel,20)
+        panel.addView(password.box,LinearLayout.LayoutParams(-1,dp(50)));panel.addView(password.feedback);space(panel,20)
+        val sign=row().apply{gravity=Gravity.CENTER;background=gradient(12);isClickable=true;isFocusable=true;contentDescription="Sign In"}
+        sign.addView(loginIcon("right_to_bracket",white),LinearLayout.LayoutParams(dp(14),dp(14)).apply{rightMargin=dp(8)})
+        sign.addView(loginText("SIGN IN",14.3f,white,true).apply{letterSpacing=0.08f})
+        panel.addView(sign,LinearLayout.LayoutParams(-1,dp(44)))
+        val status=loginText("",12f,red).apply{visibility=View.GONE}
+        panel.addView(status)
+        space(panel,20)
+        // Website's blue security information panel, including the full inactivity notice.
+        val notice=row().apply{
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xffe3f2fd.toInt(),0xffbbdefb.toInt())).apply{cornerRadius=dp(8).toFloat()}
+            clipToOutline=true;gravity=Gravity.CENTER_VERTICAL
+        }
+        notice.addView(View(this).apply{setBackgroundColor(0xff2196f3.toInt())},LinearLayout.LayoutParams(dp(4),-1))
+        val noticeBody=row().apply{setPadding(dp(12),dp(15),dp(15),dp(15));gravity=Gravity.TOP}
+        noticeBody.addView(loginIcon("circle_info",0xff1976d2.toInt()),LinearLayout.LayoutParams(dp(12),dp(12)).apply{topMargin=dp(2);rightMargin=dp(7)})
+        val security=android.text.SpannableString("Security Notice: Your session will expire after 15 minutes of inactivity for security purposes.").apply{setSpan(android.text.style.StyleSpan(Typeface.BOLD),0,16,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
+        noticeBody.addView(txt("",11.7f,0xff1976d2.toInt()).apply{text=security;includeFontPadding=false;setLineSpacing(dp(2).toFloat(),1f)},LinearLayout.LayoutParams(0,-2,1f))
+        notice.addView(noticeBody,LinearLayout.LayoutParams(0,-2,1f));panel.addView(notice,LinearLayout.LayoutParams(-1,-2))
+        val footer=loginText("© "+today.get(Calendar.YEAR)+" Order Management System v8.7 - Enhanced Edition",11f,white).apply{background=gradient();setPadding(dp(8),0,dp(8),0)}
+        pageColumn.addView(footer,LinearLayout.LayoutParams(-1,dp(60)))
+        var submitting=false
+        fun validate(f:LoginField,valid:Boolean,message:String):Boolean{
+            f.refresh(!valid);f.feedback.text=message;f.feedback.visibility=if(valid)View.GONE else View.VISIBLE;return valid
+        }
+        fun submit(){
+            if(submitting)return
+            val user=email.input.text.toString().trim();val pass=password.input.text.toString()
+            val emailOk=validate(email,android.util.Patterns.EMAIL_ADDRESS.matcher(user).matches(),"Please provide a valid email address.")
+            val passOk=validate(password,pass.isNotBlank(),"Please provide your password.")
+            if(!emailOk||!passOk){if(!emailOk)email.input.requestFocus() else password.input.requestFocus();return}
+            submitting=true;sign.isEnabled=false;status.visibility=View.GONE
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
+            root.requestFocus()
+            val overlay=FrameLayout(this).apply{setBackgroundColor(0xb3000000.toInt());isClickable=true;isFocusable=true}
+            val loading=column().apply{gravity=Gravity.CENTER;setPadding(dp(16),0,dp(16),0)}
+            loading.addView(ProgressBar(this).apply{indeterminateTintList=android.content.res.ColorStateList.valueOf(white)},LinearLayout.LayoutParams(dp(44),dp(44)))
+            space(loading,15);loading.addView(loginText("AUTHENTICATING...",15.6f,white,true).apply{letterSpacing=0.04f})
+            space(loading,8);loading.addView(loginText("Please wait while we verify your credentials",13f,white))
+            overlay.addView(loading,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
+            val frame=root.parent as? ViewGroup;frame?.addView(overlay,ViewGroup.LayoutParams(-1,-1))
             executor.execute{
-                try{api.login(user,pass);runOnUiThread{if(!isDestroyed){password.text.clear();userEmail=user;loggedIn=true;showHome()}}}
-                catch(e:Exception){api.clear();runOnUiThread{if(!isDestroyed){sign.isEnabled=true;sign.text="Sign In";status.text=if(e is SessionExpired)"Incorrect credentials or session expired." else (e.message?:"Login failed.")}}}
+                try{api.login(user,pass);runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);password.input.text.clear();userEmail=user;loggedIn=true;showHome()}}}
+                catch(e:Exception){api.clear();runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);submitting=false;sign.isEnabled=true;status.visibility=View.VISIBLE;status.text=if(e is SessionExpired)"Incorrect credentials or session expired." else (e.message?:"Login failed.")}}}
             }
         }
-        root.addView(centered("Order Management System v8.7 - Enhanced Edition",11f,muted),LinearLayout.LayoutParams(-1,dp(34)))
+        sign.setOnClickListener{submit()}
+        email.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_NEXT){password.input.requestFocus();true}else false}
+        password.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit();true}else false}
     }
     private fun toggleDrawer(){
         if(drawer!=null){closeDrawer();return}
