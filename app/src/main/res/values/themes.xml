@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.WebsiteToAPK" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="Theme.WebsiteToAPK" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#3F51B5</item>
-        <item name="android:navigationBarColor">#000000</item>
-        <item name="android:statusBarColor">#000000</item>
+        <item name="android:colorAccent">#955F08</item>
+        <item name="android:colorControlActivated">#955F08</item>
+        <item name="android:navigationBarColor">#0B172B</item>
+        <item name="android:statusBarColor">#0B172B</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

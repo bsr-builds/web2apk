@@ -16,8 +16,8 @@ jobs:
       WEB_URL: "https://osr-qjr7.onrender.com/"
       APP_NAME: "OSR"
       PACKAGE_NAME: "com.osr.app"
-      VERSION_NAME: "1.0.0"
-      VERSION_CODE: "1"
+      VERSION_NAME: ""
+      VERSION_CODE: ""
       MIN_SDK: ${{ vars.MIN_SDK || '' }}
       TARGET_SDK: ${{ vars.TARGET_SDK || '' }}
       ORIENTATION: ${{ vars.ORIENTATION || '' }}

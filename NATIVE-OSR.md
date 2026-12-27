@@ -14,3 +14,6 @@ Native Tailwind-inspired slate-violet palette, responsive persistent/overlay nav
 
 ## Version 1.2.1
 Refined compact native typography with regular/medium sans-serif weights, gold outline dashboard and navigation icons, and a multi-shade gold chart palette with matching legends. Existing API, financial filters, screens, data handling and signing identity are unchanged.
+
+## Version 1.2.2
+All former purple accents now use accessible dark gold: login header/gradient/footer, selected navigation, tabs, filter chips, primary controls, native control tint, focus rings and links. Cream secondary backgrounds replace lavender. Navy sidebar and semantic success/error/information colors remain. CI reads the current version from config/defaults.properties. No backend changes.

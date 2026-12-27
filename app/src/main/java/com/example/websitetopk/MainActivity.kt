@@ -157,7 +157,7 @@ class MainActivity: Activity() {
     private lateinit var api:OsrApi
     private val executor=Executors.newSingleThreadExecutor()
     private val navy=Color.rgb(11,23,43);private val ink=Color.rgb(15,23,42)
-    private val blue=Color.rgb(91,54,222);private val muted=Color.rgb(100,116,139)
+    private val accent=0xff955f08.toInt();private val muted=Color.rgb(100,116,139)
     private val gold=0xffa66b08.toInt();private val goldLight=0xfff4cf75.toInt();private val goldBg=0xfffff7df.toInt()
     private val white=Color.WHITE;private val bg=Color.rgb(248,250,252)
     private val green=Color.rgb(22,163,74);private val amber=Color.rgb(217,119,6)
@@ -232,11 +232,11 @@ class MainActivity: Activity() {
         setCompoundDrawablesRelative(icon(name,color,size),null,null,null);compoundDrawablePadding=dp(7)
     }
     private fun button(value:String,primary:Boolean=true)=Button(this).apply{
-        text=value;isAllCaps=false;textSize=12f;typeface=uiFont(true);includeFontPadding=false;setTextColor(if(primary)white else blue)
-        background=rounded(if(primary)blue else Color.rgb(238,242,255),6);minHeight=dp(40);minimumHeight=0;minWidth=0;minimumWidth=0
+        text=value;isAllCaps=false;textSize=12f;typeface=uiFont(true);includeFontPadding=false;setTextColor(if(primary)white else accent)
+        background=rounded(if(primary)accent else goldBg,6);minHeight=dp(40);minimumHeight=0;minWidth=0;minimumWidth=0
         setPadding(dp(10),0,dp(10),0)
     }
-    private fun gradient(r:Int=0)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(109,40,217),blue)).apply{cornerRadius=dp(r).toFloat()}
+    private fun gradient(r:Int=0)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff9a6208.toInt(),0xff784809.toInt())).apply{cornerRadius=dp(r).toFloat()}
     private fun fieldBackground()=GradientDrawable().apply{setColor(white);cornerRadius=dp(8).toFloat();setStroke(dp(1),Color.rgb(218,220,224))}
     private fun centered(value:String,size:Float,color:Int,bold:Boolean=false)=txt(value,size,color,bold).apply{gravity=Gravity.CENTER}
     private fun space(parent:LinearLayout,h:Int){parent.addView(View(this),LinearLayout.LayoutParams(-1,dp(h)))}
@@ -310,7 +310,7 @@ class MainActivity: Activity() {
             lp.topMargin=dp(if(raised)7 else 17);labelRow.layoutParams=lp
             label.textSize=if(raised)10f else 13f
             symbol.layoutParams=LinearLayout.LayoutParams(dp(if(raised)10 else 13),dp(if(raised)10 else 13)).apply{rightMargin=dp(7)}
-            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())blue else Color.rgb(226,232,240))}
+            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())accent else Color.rgb(226,232,240))}
         }
         input.setOnFocusChangeListener{_,_->update(invalid)}
         input.addTextChangedListener(object:TextWatcher{
@@ -330,7 +330,7 @@ class MainActivity: Activity() {
         root.addView(scroll,LinearLayout.LayoutParams(-1,-1))
         val pageColumn=column().apply{setBackgroundColor(Color.rgb(248,250,252))}
         scroll.addView(pageColumn,FrameLayout.LayoutParams(-1,-2))
-        val top=row().apply{setPadding(dp(20),0,dp(20),0);setBackgroundColor(blue);elevation=dp(4).toFloat()}
+        val top=row().apply{setPadding(dp(20),0,dp(20),0);setBackgroundColor(accent);elevation=dp(4).toFloat()}
         val left=FrameLayout(this)
         val logo=loginIcon("boxes_stacked",white).apply{background=rounded(0x33ffffff,12);setPadding(dp(12),dp(8),dp(12),dp(8))}
         left.addView(logo,FrameLayout.LayoutParams(dp(45),dp(40),Gravity.CENTER))
@@ -426,7 +426,7 @@ class MainActivity: Activity() {
             val activeGroup=groupKey(sec)==groupKey()
             menu.addView(button(groupTitle(sec),activeGroup).apply{
                 withIcon(listOf("orders","gift","bank","card")[i],goldLight,18);textSize=12f;gravity=Gravity.CENTER_VERTICAL;setTextColor(if(activeGroup)white else Color.rgb(226,232,240))
-                background=rounded(if(activeGroup)blue else navy,7)
+                background=rounded(if(activeGroup)accent else navy,7)
                 setOnClickListener{closeDrawer();switchSection(sec)}
             },LinearLayout.LayoutParams(-1,dp(46)).apply{bottomMargin=dp(5)})
         }
@@ -484,7 +484,7 @@ class MainActivity: Activity() {
         selectors.addView(month,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(6)})
         selectors.addView(year,LinearLayout.LayoutParams(0,dp(44),1f))
         space(filterPanel,8);filterPanel.addView(selectors);content.addView(filterPanel);space(content,12)
-        fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)blue else Color.rgb(238,242,255),6);monthButton.setTextColor(if(monthly)white else blue);yearButton.background=rounded(if(!monthly)blue else Color.rgb(238,242,255),6);yearButton.setTextColor(if(!monthly)white else blue)}
+        fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)accent else goldBg,6);monthButton.setTextColor(if(monthly)white else accent);yearButton.background=rounded(if(!monthly)accent else goldBg,6);yearButton.setTextColor(if(!monthly)white else accent)}
         monthButton.setOnClickListener{if(!monthly){monthly=true;mode();cacheKey="";loadSection()}}
         yearButton.setOnClickListener{if(monthly){monthly=false;mode();cacheKey="";loadSection()}}
         reset.setOnClickListener{monthly=false;chosenYear=0;chosenMonth=monthValues.indexOf(today.get(Calendar.MONTH)+1);year.setSelection(0);month.setSelection(chosenMonth);statusFilter="";mode();cacheKey="";loadSection()}
@@ -518,10 +518,10 @@ class MainActivity: Activity() {
         }
         if(filters.isNotEmpty()){
             val r=row().apply{setPadding(dp(10),0,dp(10),dp(8))}
-            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=11f;setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else blue);b.background=rounded(if(b===this)blue else Color.rgb(238,242,255),6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
+            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=11f;setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else accent);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
             box.addView(r)
         }
-        progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(blue)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
+        progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
         table=column();tableScroll=HorizontalScrollView(this).apply{isFillViewport=true;isHorizontalScrollBarEnabled=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
         box.addView(tableScroll)
         val pager=row().apply{setPadding(dp(10),dp(10),dp(10),dp(10))}
@@ -731,7 +731,7 @@ class MainActivity: Activity() {
                 if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
                 if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
                 if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
-                val color=when{fileCol->blue;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
+                val color=when{fileCol->accent;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openLinks(arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
