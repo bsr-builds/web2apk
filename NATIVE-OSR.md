@@ -31,3 +31,6 @@ Persistent device-only Settings: Light and Dark modes, eight colour palettes, fo
 
 ## Version 1.2.6
 Settings entry is available only in the signed-in sidebar, with distinct Appearance and New Updates tabs. Login has neither a Settings entry nor an update checker. Update checking occurs in the signed-in New Updates tab only. The New Updates tab provides installed version, update status, check-again and verified APK download/install. Backend unchanged.
+
+## Version 1.2.7
+Settings is now the top-right gear on signed-in pages only. One Appearance screen includes New Updates; there is no extra tab or Check Again button. The updater reports download percentage, verifies size/checksum/package/version/certificate, requests Android install permission/confirmation, and records a pending version so the next launch can verify the applied version. 22 palettes and 14 font styles retain existing saved selections. Backend unchanged.

@@ -23,6 +23,11 @@ import java.util.Locale
 
 /** Only official OSR GitHub releases, verified against the installed and pinned signing identity. */
 internal class OsrUpdate(private val context:Context) {
+    companion object{
+        const val INSTALL_REQUEST=731
+        const val PERMISSION_REQUEST=732
+    }
+    private val progressPrefs=context.getSharedPreferences("osr_update_state",Context.MODE_PRIVATE)
     data class Release(val version:String,val url:String,val bytes:Long,val sha:String)
     private val source="https://github.com/bsr-builds/web2apk/releases/download/"
     private val pin="cab7615a51e0d5f60d6c73765b8c7f09e99fa3ebdf133583616ac35a4dfc11c6"
@@ -119,17 +124,43 @@ internal class OsrUpdate(private val context:Context) {
         require(signers{pm.getPackageInfo(context.packageName,it)}==setOf(pin)){"Installed app is not an official OSR build"}
         require(signers{pm.getPackageArchiveInfo(file.absolutePath,it)}==setOf(pin)){"Update signing certificate mismatch"}
     }
-    fun install(activity:Activity):Boolean{
-        if(Build.VERSION.SDK_INT>=26&&!pm.canRequestPackageInstalls()){
-            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)))
+    fun canInstall()=Build.VERSION.SDK_INT<26||pm.canRequestPackageInstalls()
+    // A newer installed version is the sole proof that Android applied an update.
+    fun appliedVersion():String?{
+        val pending=progressPrefs.getString("pending",null)
+        val current=currentVersion()
+        if(pending!=null&&versionPattern.matches(pending)&&compare(current,pending)>=0){
+            progressPrefs.edit().remove("pending").putString("applied",current).apply()
+        }
+        return progressPrefs.getString("applied",null)?.takeIf{it==current}
+    }
+    fun cancelPending(){progressPrefs.edit().remove("pending").apply()}
+    @Suppress("DEPRECATION")
+    fun install(activity:Activity,release:Release):Boolean{
+        if(!canInstall()){
+            activity.startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)),PERMISSION_REQUEST)
             return false
         }
         val uri=Uri.parse("content://"+context.packageName+".updates/verified.apk")
-        val intent=Intent(Intent.ACTION_VIEW).apply{
+        val intent=Intent(Intent.ACTION_INSTALL_PACKAGE).apply{
             setDataAndType(uri,"application/vnd.android.package-archive")
+            clipData=android.content.ClipData.newRawUri("Verified OSR APK",uri)
+            putExtra(Intent.EXTRA_RETURN_RESULT,true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        activity.startActivity(intent)
+        require(progressPrefs.edit().putString("pending",release.version).commit()){"Unable to save update state"}
+        try{
+            activity.startActivityForResult(intent,INSTALL_REQUEST)
+        }catch(e:android.content.ActivityNotFoundException){
+            // Devices with only the standard APK viewer still provide Android's installer.
+            val fallback=Intent(Intent.ACTION_VIEW).apply{
+                setDataAndType(uri,"application/vnd.android.package-archive")
+                clipData=android.content.ClipData.newRawUri("Verified OSR APK",uri)
+                putExtra(Intent.EXTRA_RETURN_RESULT,true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try{activity.startActivityForResult(fallback,INSTALL_REQUEST)}catch(failure:Exception){cancelPending();throw failure}
+        }catch(e:Exception){cancelPending();throw e}
         return true
     }
 }

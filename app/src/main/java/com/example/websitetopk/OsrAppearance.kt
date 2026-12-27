@@ -17,12 +17,32 @@ internal data class OsrAppearance(val dark:Boolean=false,val theme:Int=0,val siz
             OsrPalette("Teal",c(0xff116d75),c(0xff80deea),c(0xffe5f8f9),c(0xff143237)),
             OsrPalette("Rose",c(0xff9d3658),c(0xfff9a8c6),c(0xfffcecf1),c(0xff40212d)),
             OsrPalette("Burnt Orange",c(0xffa64a15),c(0xfffdba74),c(0xfffff1e5),c(0xff422a19)),
-            OsrPalette("Slate",c(0xff475569),c(0xffcbd5e1),c(0xffeef2f6),c(0xff293340))
+            OsrPalette("Slate",c(0xff475569),c(0xffcbd5e1),c(0xffeef2f6),c(0xff293340)),
+            OsrPalette("Ruby",c(0xff9b2828),c(0xfffca5a5),c(0xffffeded),c(0xff421e23)),
+            OsrPalette("Indigo",c(0xff4338a0),c(0xffa5b4fc),c(0xffeef0ff),c(0xff292447)),
+            OsrPalette("Cyan",c(0xff0e657a),c(0xffa5f3fc),c(0xffe7faff),c(0xff13333f)),
+            OsrPalette("Mint",c(0xff0b6c5b),c(0xff99f6e4),c(0xffe6faf5),c(0xff123b34)),
+            OsrPalette("Lime",c(0xff4d6b13),c(0xffd9f99d),c(0xfff4fbe7),c(0xff2d3a15)),
+            OsrPalette("Olive",c(0xff646319),c(0xffe5e7a5),c(0xfff9f9e8),c(0xff373715)),
+            OsrPalette("Forest",c(0xff2d5d3c),c(0xffb7e4c7),c(0xffeef8ee),c(0xff1d3527)),
+            OsrPalette("Copper",c(0xff8a4e2b),c(0xfffdc9a4),c(0xfffff1e8),c(0xff402b22)),
+            OsrPalette("Coffee",c(0xff795548),c(0xffe4cbbc),c(0xfff6eee8),c(0xff382a25)),
+            OsrPalette("Lavender",c(0xff744287),c(0xffe9c6f5),c(0xfff8edfb),c(0xff382441)),
+            OsrPalette("Magenta",c(0xff92275c),c(0xfffbcfe8),c(0xfffcecf5),c(0xff421b32)),
+            OsrPalette("Royal Blue",c(0xff25449f),c(0xffb4c8ff),c(0xffedf2ff),c(0xff222b48)),
+            OsrPalette("Plum",c(0xff783350),c(0xfff4b9d2),c(0xfffaedf3),c(0xff3b2231)),
+            OsrPalette("Charcoal",c(0xff374151),c(0xffd1d5db),c(0xfff1f3f5),c(0xff262e38))
         )
         val sizes=listOf("Small · 90%","Default · 100%","Large · 110%","Extra large · 120%")
         val scales=listOf(0.90f,1f,1.10f,1.20f)
-        val styles=listOf("System sans-serif","Condensed","Serif","Monospace")
-        val families=listOf("sans-serif","sans-serif-condensed","serif","monospace")
+        val styles=listOf("System sans-serif","Condensed","Serif","Monospace","Roboto Light","Roboto Medium","Roboto Thin","Condensed Light","Serif Italic","Casual","Small Caps","Serif Monospace","Sans Black","Cursive")
+        private data class FontSpec(val family:String,val regular:Int=400,val heading:Int=500,val italic:Boolean=false)
+        private val fonts=listOf(
+            FontSpec("sans-serif"),FontSpec("sans-serif-condensed"),FontSpec("serif"),FontSpec("monospace"),
+            FontSpec("sans-serif-light",300,400),FontSpec("sans-serif-medium",500,600),FontSpec("sans-serif-thin",100,300),
+            FontSpec("sans-serif-condensed-light",300,400),FontSpec("serif",400,600,true),FontSpec("casual"),
+            FontSpec("sans-serif-smallcaps"),FontSpec("serif-monospace"),FontSpec("sans-serif-black",800,900),FontSpec("cursive")
+        )
         fun load(context:Context):OsrAppearance{
             val p=context.getSharedPreferences("osr_appearance",Context.MODE_PRIVATE)
             return OsrAppearance(p.getBoolean("dark",false),p.getInt("theme",0).coerceIn(0,themes.lastIndex),p.getInt("size",1).coerceIn(0,sizes.lastIndex),p.getInt("style",0).coerceIn(0,styles.lastIndex))
@@ -32,9 +52,9 @@ internal data class OsrAppearance(val dark:Boolean=false,val theme:Int=0,val siz
     val scale get()=scales[size.coerceIn(0,scales.lastIndex)]
     fun save(context:Context){context.getSharedPreferences("osr_appearance",Context.MODE_PRIVATE).edit().putBoolean("dark",dark).putInt("theme",theme).putInt("size",size).putInt("style",style).apply()}
     fun font(medium:Boolean=false):Typeface{
-        val family=families[style.coerceIn(0,families.lastIndex)]
-        return if(android.os.Build.VERSION.SDK_INT>=28)Typeface.create(Typeface.create(family,Typeface.NORMAL),if(medium)500 else 400,false)
-        else Typeface.create(if(medium&&style==0)"sans-serif-medium" else family,if(medium&&style!=0)Typeface.BOLD else Typeface.NORMAL)
+        val spec=fonts[style.coerceIn(0,fonts.lastIndex)]
+        return if(android.os.Build.VERSION.SDK_INT>=28)Typeface.create(Typeface.create(spec.family,Typeface.NORMAL),if(medium)spec.heading else spec.regular,spec.italic)
+        else Typeface.create(if(medium&&style==0)"sans-serif-medium" else spec.family,if(spec.italic)Typeface.ITALIC else if(medium&&style!=0)Typeface.BOLD else Typeface.NORMAL)
     }
     fun blend(a:Int,b:Int,f:Float)=Color.rgb((Color.red(a)*(1-f)+Color.red(b)*f).toInt(),(Color.green(a)*(1-f)+Color.green(b)*f).toInt(),(Color.blue(a)*(1-f)+Color.blue(b)*f).toInt())
     fun chartColors():IntArray{

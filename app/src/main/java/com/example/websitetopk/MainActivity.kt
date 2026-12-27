@@ -161,6 +161,10 @@ class MainActivity: Activity() {
     private var updateRelease:OsrUpdate.Release?=null
     private var checkingUpdate=false
     private var downloadingUpdate=false
+    private var installingUpdate=false
+    private var waitingInstallPermission=false
+    private var downloadPercent=0
+    private var appliedUpdateVersion:String?=null
     private var updateChecked=false
     private var updateStatus="Check for a new version"
     private var updateButton:Button?=null
@@ -288,7 +292,7 @@ class MainActivity: Activity() {
         middle.addView(txt(groupTitle(),20f,ink,true))
         middle.addView(txt("Manage your OSR records",12f,muted))
         top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
-        top.addView(centered("OSR",12f,gold,true).apply{background=rounded(goldBg,22)},LinearLayout.LayoutParams(dp(44),dp(44)))
+        top.addView(button("",false).apply{withIcon("settings",gold,20);setPadding(dp(12),0,dp(12),0);gravity=Gravity.CENTER;contentDescription="Settings";setOnClickListener{showSettings()}},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -309,6 +313,7 @@ class MainActivity: Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor=navy;window.navigationBarColor=navy
         api=OsrApi(this);updater=OsrUpdate(this)
+        appliedUpdateVersion=updater.appliedVersion();appliedUpdateVersion?.let{updateStatus="Update applied · v"+it}
         showLogin()
     }
     private fun setRoot():LinearLayout {
@@ -388,19 +393,30 @@ class MainActivity: Activity() {
         if(isDestroyed)return
         updateText?.text="Installed v"+updater.currentVersion()+" · "+updateStatus
         updateButton?.apply{
-            text=when{checkingUpdate->"Checking…";downloadingUpdate->"Downloading / verifying…";updateRelease!=null->"Install v"+updateRelease!!.version;else->"Check for updates"}
-            isEnabled=!checkingUpdate&&!downloadingUpdate
+            text=when{
+                checkingUpdate->"Checking…"
+                downloadingUpdate->if(downloadPercent==100)"Verifying APK…" else "Downloading $downloadPercent%"
+                waitingInstallPermission->"Allow installation"
+                installingUpdate->"Installing…"
+                updateRelease!=null->"Install v"+updateRelease!!.version
+                else->"Check for updates"
+            }
+            isEnabled=!checkingUpdate&&!downloadingUpdate&&!installingUpdate&&!waitingInstallPermission
         }
-        updateProgress?.visibility=if(downloadingUpdate)View.VISIBLE else View.GONE
+        updateProgress?.apply{
+            visibility=if(downloadingUpdate||installingUpdate)View.VISIBLE else View.GONE
+            isIndeterminate=installingUpdate||downloadPercent==100
+            if(!isIndeterminate)progress=downloadPercent
+        }
     }
     private fun checkUpdate(){
-        if(checkingUpdate||downloadingUpdate)return
+        if(checkingUpdate||downloadingUpdate||installingUpdate||waitingInstallPermission)return
         checkingUpdate=true;updateStatus="Checking GitHub…";renderUpdateControls()
         updatesExecutor.execute{
             val result=runCatching{updater.check()}
             runOnUiThread{if(!isDestroyed){
                 checkingUpdate=false;updateChecked=true
-                result.onSuccess{updateRelease=it;updateStatus=if(it==null)"Up to date" else "New version "+it.version+" available"}
+                result.onSuccess{updateRelease=it;updateStatus=if(it==null)appliedUpdateVersion?.let{v->"Update applied · v"+v+" · Up to date"}?:"Up to date" else "New version "+it.version+" available"}
                     .onFailure{updateStatus="Check failed. Tap to retry."}
                 renderUpdateControls()
             }}
@@ -408,15 +424,25 @@ class MainActivity: Activity() {
     }
     private fun installUpdate(){
         val release=updateRelease?:return checkUpdate()
-        if(downloadingUpdate||checkingUpdate)return
-        downloadingUpdate=true;updateProgress?.progress=0;updateStatus="Downloading official APK…";renderUpdateControls()
+        if(downloadingUpdate||checkingUpdate||installingUpdate||waitingInstallPermission)return
+        downloadingUpdate=true;downloadPercent=0;updateStatus="Downloading official APK…";renderUpdateControls()
         updatesExecutor.execute{
-            val result=runCatching{updater.download(release){percent->runOnUiThread{if(!isDestroyed){updateProgress?.progress=percent;updateStatus=if(percent==100)"Verifying signed APK…" else "Downloading $percent%";renderUpdateControls()}}}}
+            val result=runCatching{updater.download(release){percent->runOnUiThread{if(!isDestroyed){downloadPercent=percent;updateStatus=if(percent==100)"Verifying signed APK…" else "Downloading $percent%";renderUpdateControls()}}}}
             runOnUiThread{if(!isDestroyed){
                 downloadingUpdate=false
                 result.onSuccess{
-                    updateStatus="Verified. Ready to install."
-                    if(updateButton?.isShown==true)runCatching{if(!updater.install(this)){updateStatus="Allow Install unknown apps, then tap Install again."}}.onFailure{updateStatus="Could not open Android installer. Tap to retry."}
+                    downloadPercent=100;updateStatus="Verified APK · Ready to install"
+                    if(updateButton?.isShown==true)runCatching{
+                        if(updater.canInstall()){
+                            installingUpdate=true;updateStatus="Installing v"+release.version+" · Confirm in Android";renderUpdateControls()
+                            updater.install(this,release)
+                        }else{
+                            waitingInstallPermission=true;updateStatus="Allow installation for OSR in Android Settings";renderUpdateControls()
+                            updater.install(this,release)
+                        }
+                    }.onFailure{
+                        installingUpdate=false;waitingInstallPermission=false;updateStatus="Could not open Android installer. Tap Install to retry."
+                    }
                 }.onFailure{updateStatus=it.message?.take(110)?:"Update failed. Tap to retry."}
                 renderUpdateControls()
             }}
@@ -535,14 +561,16 @@ class MainActivity: Activity() {
         val close=button("×",false).apply{contentDescription="Close settings";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
         val header=sectionHeader("Settings","settings")
         header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
-        val tabs=row().apply{setPadding(dp(12),dp(10),dp(12),0)}
-        val appearanceTab=button("Appearance").apply{withIcon("settings",goldLight,16)}
-        val updatesTab=button("New Updates",false).apply{withIcon("refresh",gold,16)}
-        tabs.addView(appearanceTab,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(8)})
-        tabs.addView(updatesTab,LinearLayout.LayoutParams(0,dp(44),1f));shell.addView(tabs)
         val body=column().apply{setPadding(dp(14),dp(12),dp(14),dp(16))}
         val appearanceCard=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
         appearanceCard.addView(txt("Appearance",17f,ink,true));space(appearanceCard,10)
+        // New Updates is part of the single Appearance screen, not a separate tab.
+        appearanceCard.addView(txt("New Updates",15f,ink,true));space(appearanceCard,6)
+        addUpdateControls(appearanceCard)
+        val settingsUpdateText=updateText
+        space(appearanceCard,7)
+        appearanceCard.addView(txt("Download and install updates here. Android confirms installation; the app verifies the new version on restart.",12f,muted))
+        space(appearanceCard,18)
         fun option(label:String,labels:List<String>,selected:Int):Spinner{
             appearanceCard.addView(txt(label,13f,muted,true));space(appearanceCard,4)
             val picker=spinner(labels,selected)
@@ -573,14 +601,6 @@ class MainActivity: Activity() {
         }
         listOf(mode,theme,fontSize,fontStyle).forEach{it.onItemSelectedListener=listener}
         refreshPreview();body.addView(appearanceCard)
-        val updatesCard=column().apply{visibility=View.GONE}
-        updatesCard.addView(txt("New Updates",17f,ink,true));space(updatesCard,6)
-        addUpdateControls(updatesCard)
-        val settingsUpdateText=updateText
-        space(updatesCard,8)
-        updatesCard.addView(button("Check again",false).apply{withIcon("refresh",gold,16);setOnClickListener{checkUpdate()}},LinearLayout.LayoutParams(-1,dp(44)))
-        space(updatesCard,10);updatesCard.addView(txt("Updates are checked against official OSR GitHub releases. Android will ask before installing.",12f,muted))
-        body.addView(updatesCard)
         val scroll=ScrollView(this).apply{addView(body)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
@@ -594,20 +614,11 @@ class MainActivity: Activity() {
             if(loggedIn){showHome();if(query.isNotBlank()&&::search.isInitialized)search.setText(query)}
             toast("Appearance saved.")
         }},LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
-        fun switchTab(updates:Boolean){
-            appearanceCard.visibility=if(updates)View.GONE else View.VISIBLE
-            updatesCard.visibility=if(updates)View.VISIBLE else View.GONE
-            footer.visibility=if(updates)View.GONE else View.VISIBLE
-            appearanceTab.background=rounded(if(updates)goldBg else accent,6);appearanceTab.setTextColor(if(updates)gold else white);appearanceTab.withIcon("settings",if(updates)gold else goldLight,16)
-            updatesTab.background=rounded(if(updates)accent else goldBg,6);updatesTab.setTextColor(if(updates)white else gold);updatesTab.withIcon("refresh",if(updates)goldLight else gold,16)
-            scroll.scrollTo(0,0)
-            if(updates){renderUpdateControls();if(!updateChecked&&!checkingUpdate)checkUpdate()}
-        }
-        appearanceTab.setOnClickListener{switchTab(false)};updatesTab.setOnClickListener{switchTab(true)}
         dialog.setOnDismissListener{
             if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
         }
         dialog.setContentView(shell);dialog.show();dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(580)),minOf((resources.displayMetrics.heightPixels*0.87).toInt(),dp(760)))}
+        if(!updateChecked&&!checkingUpdate&&!installingUpdate&&!waitingInstallPermission)checkUpdate()
     }
     private fun navPanel():ScrollView {
         val menu=column().apply{setBackgroundColor(navy);setPadding(dp(12),dp(22),dp(12),dp(20))}
@@ -623,7 +634,6 @@ class MainActivity: Activity() {
                 setOnClickListener{closeDrawer();switchSection(sec)}
             },LinearLayout.LayoutParams(-1,dp(46)).apply{bottomMargin=dp(5)})
         }
-        menu.addView(button("Settings",false).apply{withIcon("settings",goldLight);setTextColor(white);background=rounded(0xff1e293b.toInt(),7);setOnClickListener{closeDrawer();showSettings()}},LinearLayout.LayoutParams(-1,dp(44)).apply{bottomMargin=dp(6)})
         space(menu,24);val acct=column().apply{background=rounded(Color.rgb(22,36,58),10);setPadding(dp(12),dp(14),dp(12),dp(14))}
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
@@ -1239,6 +1249,27 @@ class MainActivity: Activity() {
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==OsrUpdate.PERMISSION_REQUEST){
+            waitingInstallPermission=false
+            if(updater.canInstall()&&updateRelease!=null&&loggedIn&&updateButton?.isShown==true){
+                // User explicitly started this update and granted install permission.
+                installUpdate()
+            }else{updateStatus=if(updater.canInstall())"Verified. Tap Install to continue." else "Installation permission not granted. Tap Install to retry.";renderUpdateControls()}
+            return
+        }
+        if(requestCode==OsrUpdate.INSTALL_REQUEST){
+            installingUpdate=false
+            val applied=updater.appliedVersion()
+            if(applied!=null&&applied==updateRelease?.version){
+                appliedUpdateVersion=applied;updateRelease=null;updateStatus="Update applied · v"+applied
+            }else if(resultCode==RESULT_OK){
+                // Android confirmed the installer action; the next process verifies the actual installed version.
+                updateStatus="Applying update · reopen OSR after Android finishes"
+            }else{
+                updater.cancelPending();updateStatus="Installation not completed. Tap Install to retry."
+            }
+            renderUpdateControls();return
+        }
         if(requestCode==721&&resultCode==RESULT_OK&&data!=null){
             val uris=mutableListOf<Uri>()
             data.clipData?.let{for(i in 0 until it.itemCount)uris.add(it.getItemAt(i).uri)}?:data.data?.let{uris.add(it)}
