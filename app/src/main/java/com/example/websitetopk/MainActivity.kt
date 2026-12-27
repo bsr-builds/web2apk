@@ -158,6 +158,7 @@ class MainActivity: Activity() {
     private val executor=Executors.newSingleThreadExecutor()
     private val navy=Color.rgb(11,23,43);private val ink=Color.rgb(15,23,42)
     private val blue=Color.rgb(91,54,222);private val muted=Color.rgb(100,116,139)
+    private val gold=0xffa66b08.toInt();private val goldLight=0xfff4cf75.toInt();private val goldBg=0xfffff7df.toInt()
     private val white=Color.WHITE;private val bg=Color.rgb(248,250,252)
     private val green=Color.rgb(22,163,74);private val amber=Color.rgb(217,119,6)
     private val teal=Color.rgb(37,99,235);private val red=Color.rgb(225,29,72)
@@ -221,9 +222,17 @@ class MainActivity: Activity() {
     private var pendingFileLabel:TextView?=null
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     private fun rounded(c:Int,r:Int=14)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
-    private fun txt(value:String,size:Float=14f,color:Int=ink,bold:Boolean=false)=TextView(this).apply{text=value;textSize=size;setTextColor(color);if(bold)setTypeface(null,Typeface.BOLD)}
+    private fun uiFont(medium:Boolean=false)=Typeface.create(if(medium)"sans-serif-medium" else "sans-serif",Typeface.NORMAL)
+    private fun uiSize(size:Float)=(size*0.92f).coerceAtLeast(10f)
+    private fun txt(value:String,size:Float=14f,color:Int=ink,bold:Boolean=false)=TextView(this).apply{
+        text=value;textSize=uiSize(size);setTextColor(color);typeface=uiFont(bold);includeFontPadding=false
+    }
+    private fun icon(name:String,color:Int=gold,size:Int=18)=OsrIcon(name,color,dp(size)).apply{setBounds(0,0,dp(size),dp(size))}
+    private fun Button.withIcon(name:String,color:Int=gold,size:Int=18){
+        setCompoundDrawablesRelative(icon(name,color,size),null,null,null);compoundDrawablePadding=dp(7)
+    }
     private fun button(value:String,primary:Boolean=true)=Button(this).apply{
-        text=value;isAllCaps=false;textSize=13f;setTextColor(if(primary)white else blue)
+        text=value;isAllCaps=false;textSize=12f;typeface=uiFont(true);includeFontPadding=false;setTextColor(if(primary)white else blue)
         background=rounded(if(primary)blue else Color.rgb(238,242,255),6);minHeight=dp(40);minimumHeight=0;minWidth=0;minimumWidth=0
         setPadding(dp(10),0,dp(10),0)
     }
@@ -239,12 +248,12 @@ class MainActivity: Activity() {
     private fun groupSections()=sections.filter{groupTitle(it)==groupTitle()}
     private fun header(menu:Boolean):LinearLayout {
         val top=row().apply{setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(white)}
-        if(menu)top.addView(button("☰",false).apply{contentDescription="Open navigation";setOnClickListener{toggleDrawer()}},LinearLayout.LayoutParams(dp(46),dp(44)).apply{rightMargin=dp(10)})
+        if(menu)top.addView(button("",false).apply{withIcon("menu");gravity=Gravity.CENTER;setPadding(dp(13),0,dp(13),0);contentDescription="Open navigation";setOnClickListener{toggleDrawer()}},LinearLayout.LayoutParams(dp(46),dp(44)).apply{rightMargin=dp(10)})
         val middle=column().apply{gravity=Gravity.CENTER_VERTICAL}
         middle.addView(txt(groupTitle(),20f,ink,true))
         middle.addView(txt("Manage your OSR records",12f,muted))
         top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
-        top.addView(centered("OSR",12f,blue,true).apply{background=rounded(Color.rgb(238,242,255),22)},LinearLayout.LayoutParams(dp(44),dp(44)))
+        top.addView(centered("OSR",12f,gold,true).apply{background=rounded(goldBg,22)},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -273,7 +282,7 @@ class MainActivity: Activity() {
         scaleType=ImageView.ScaleType.FIT_CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private fun loginText(value:String,size:Float,color:Int,bold:Boolean=false)=centered(value,size,color,bold).apply{
-        includeFontPadding=false;typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL)
+        textSize=size;includeFontPadding=false;typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL)
     }
     private data class LoginField(val box:FrameLayout,val input:EditText,val feedback:TextView,val refresh:(Boolean)->Unit)
     private fun loginInput(h:String,iconName:String,type:Int):LoginField {
@@ -289,7 +298,7 @@ class MainActivity: Activity() {
         container.addView(input,FrameLayout.LayoutParams(-1,-1))
         val labelRow=row().apply{gravity=Gravity.CENTER_VERTICAL;isClickable=false;isFocusable=false;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS}
         val symbol=loginIcon(iconName,subtle);labelRow.addView(symbol,LinearLayout.LayoutParams(dp(13),dp(13)).apply{rightMargin=dp(7)})
-        val label=txt(h,13f,subtle).apply{includeFontPadding=false}
+        val label=txt(h,13f,subtle).apply{textSize=13f;includeFontPadding=false}
         labelRow.addView(label)
         container.addView(labelRow,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply{leftMargin=dp(11)})
         val feedback=txt("",11f,red).apply{setPadding(dp(2),dp(3),0,0);visibility=View.GONE}
@@ -409,22 +418,22 @@ class MainActivity: Activity() {
     }
     private fun navPanel():ScrollView {
         val menu=column().apply{setBackgroundColor(navy);setPadding(dp(12),dp(22),dp(12),dp(20))}
-        val brand=row();brand.addView(loginIcon("boxes_stacked",Color.rgb(167,139,250)),LinearLayout.LayoutParams(dp(30),dp(30)).apply{rightMargin=dp(10)})
+        val brand=row();brand.addView(loginIcon("boxes_stacked",goldLight),LinearLayout.LayoutParams(dp(30),dp(30)).apply{rightMargin=dp(10)})
         brand.addView(txt("OSR Manager",19f,white,true));menu.addView(brand);space(menu,24)
         menu.addView(txt("WORKSPACE",10f,Color.rgb(148,163,184),true).apply{setPadding(dp(10),0,0,dp(8))})
         val destinations=listOf(sections[0],sections[1],sections[2],sections[5])
         destinations.forEachIndexed{i,sec->
             val activeGroup=groupKey(sec)==groupKey()
-            menu.addView(button(listOf("▤  ","✦  ","▥  ","▣  ")[i]+groupTitle(sec),activeGroup).apply{
-                textSize=13f;gravity=Gravity.CENTER_VERTICAL;setTextColor(if(activeGroup)white else Color.rgb(226,232,240))
+            menu.addView(button(groupTitle(sec),activeGroup).apply{
+                withIcon(listOf("orders","gift","bank","card")[i],goldLight,18);textSize=12f;gravity=Gravity.CENTER_VERTICAL;setTextColor(if(activeGroup)white else Color.rgb(226,232,240))
                 background=rounded(if(activeGroup)blue else navy,7)
                 setOnClickListener{closeDrawer();switchSection(sec)}
-            },LinearLayout.LayoutParams(-1,dp(52)).apply{bottomMargin=dp(6)})
+            },LinearLayout.LayoutParams(-1,dp(46)).apply{bottomMargin=dp(5)})
         }
         space(menu,24);val acct=column().apply{background=rounded(Color.rgb(22,36,58),10);setPadding(dp(12),dp(14),dp(12),dp(14))}
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
-        menu.addView(button("↪  Logout",false).apply{setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
+        menu.addView(button("Logout",false).apply{withIcon("logout",goldLight);setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
             closeDrawer();loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
         }},LinearLayout.LayoutParams(-1,dp(46)))
         return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(navy);addView(menu)}
@@ -441,7 +450,15 @@ class MainActivity: Activity() {
     override fun onBackPressed(){if(drawer!=null)closeDrawer() else super.onBackPressed()}
     private fun switchSection(s:Section){active=s;page=0;analyticsPage=0;statusFilter="";sortKey=s.date;sortDesc=true;showHome()}
     private fun spinner(values:List<String>,selected:Int):Spinner=Spinner(this).apply{
-        adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values)
+        adapter=object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_spinner_item,values){
+            init{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
+            override fun getView(position:Int,convertView:View?,parent:ViewGroup):View=super.getView(position,convertView,parent).apply{
+                (this as? TextView)?.apply{typeface=uiFont();textSize=12f;setTextColor(ink);includeFontPadding=false}
+            }
+            override fun getDropDownView(position:Int,convertView:View?,parent:ViewGroup):View=super.getDropDownView(position,convertView,parent).apply{
+                (this as? TextView)?.apply{typeface=uiFont();textSize=13f;setTextColor(ink)}
+            }
+        }
         background=fieldBackground();setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
@@ -451,10 +468,10 @@ class MainActivity: Activity() {
         root.addView(shell,LinearLayout.LayoutParams(-1,-1))
         if(wide)shell.addView(navPanel(),LinearLayout.LayoutParams(dp(210),-1))
         val main=column();shell.addView(main,LinearLayout.LayoutParams(0,-1,1f))
-        main.addView(header(!wide),LinearLayout.LayoutParams(-1,dp(70)))
+        main.addView(header(!wide),LinearLayout.LayoutParams(-1,dp(64)))
         val scroll=ScrollView(this).apply{isFillViewport=true}
         main.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        content=column().apply{setPadding(dp(12),dp(12),dp(12),dp(18))};scroll.addView(content,FrameLayout.LayoutParams(-1,-2))
+        content=column().apply{setPadding(dp(10),dp(10),dp(10),dp(16))};scroll.addView(content,FrameLayout.LayoutParams(-1,-2))
         filterPanel=column().apply{background=panelBg();setPadding(dp(12),dp(10),dp(12),dp(10))}
         val filterTitle=row();filterTitle.addView(txt("Financial period",14f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
         val reset=button("Reset",false);filterTitle.addView(reset,LinearLayout.LayoutParams(-2,dp(35)));filterPanel.addView(filterTitle);space(filterPanel,8)
@@ -483,13 +500,13 @@ class MainActivity: Activity() {
         if(group.size>1){
             val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=12f;setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(46),1f).apply{rightMargin=dp(5)})};content.addView(tabs);space(content,10)
         }
-        val actions=row();refresh=button("↻ Refresh",false).apply{setOnClickListener{cacheKey="";loadSection()}}
-        add=button("+ "+when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{setOnClickListener{openForm(null)}}
+        val actions=row();refresh=button("Refresh",false).apply{withIcon("refresh");setOnClickListener{cacheKey="";loadSection()}}
+        add=button(when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{withIcon("plus",goldLight);setOnClickListener{openForm(null)}}
         actions.addView(refresh,LinearLayout.LayoutParams(0,dp(42),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
         val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
         summary=txt(active.title,17f,ink,true).apply{setPadding(dp(14),dp(13),dp(14),dp(5))};box.addView(summary)
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
-        search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=13f;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
+        search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=12f;typeface=uiFont();includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
         val sizes=spinner(listOf("10","25","50"),0)
         controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f));controls.addView(sizes,LinearLayout.LayoutParams(dp(68),dp(42)).apply{leftMargin=dp(8)})
         box.addView(controls)
@@ -563,21 +580,35 @@ class MainActivity: Activity() {
             return
         }
         val metrics=jsonRows(dashboard.optJSONArray("metrics"))
-        val colors=listOf(green,blue,amber,teal,red)
-        val icons=listOf("₹","▤","◷","▣","!")
+        fun metricIcon(m:JSONObject):String{
+            val name=m.optString("label").lowercase(Locale.ROOT)
+            return when{
+                "pending" in name||"due" in name->"clock"
+                "stock" in name->"box"
+                "bank" in name->"bank"
+                "card" in name->"card"
+                "profit" in name||"loss" in name->"trend"
+                m.optString("kind")=="money"->"money"
+                else->"orders"
+            }
+        }
         val columns=if(resources.configuration.screenWidthDp>=1050)metrics.size.coerceAtLeast(1) else if(resources.configuration.screenWidthDp>=650)3 else 2
-        metrics.chunked(columns).forEachIndexed{ri,pair->
+        metrics.chunked(columns).forEach{pair->
             val r=row();pair.forEachIndexed{i,m->
-                val idx=ri*columns+i;val c=colors[idx%colors.size];val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else m.optString("value")
-                val card=row().apply{background=panelBg(9);setPadding(dp(8),dp(10),dp(8),dp(10))}
-                card.addView(centered(icons[idx%icons.size],19f,c,true).apply{background=rounded((c and 0x00ffffff) or 0x18000000,30)},LinearLayout.LayoutParams(dp(38),dp(38)).apply{rightMargin=dp(8)})
-                val body=column();body.addView(txt(m.optString("label"),11f,muted,true));body.addView(txt(value,if(value.length>12)14f else 19f,ink,true).apply{maxLines=2})
+                val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else m.optString("value")
+                val card=row().apply{background=panelBg(9);minimumHeight=dp(76);setPadding(dp(8),dp(9),dp(8),dp(9))}
+                val badge=ImageView(this).apply{
+                    setImageDrawable(icon(metricIcon(m),gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
+                    background=rounded(goldBg,30);setPadding(dp(7),dp(7),dp(7),dp(7));importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                card.addView(badge,LinearLayout.LayoutParams(dp(34),dp(34)).apply{rightMargin=dp(7)})
+                val body=column();body.addView(txt(m.optString("label"),12f,muted));space(body,3);body.addView(txt(value,if(value.length>12)14f else 18f,ink,true).apply{maxLines=2})
                 card.addView(body,LinearLayout.LayoutParams(0,-2,1f))
-                r.addView(card,LinearLayout.LayoutParams(0,dp(86),1f).apply{rightMargin=dp(if(i<pair.lastIndex)8 else 0)})
+                r.addView(card,LinearLayout.LayoutParams(0,-2,1f).apply{rightMargin=dp(if(i<pair.lastIndex)8 else 0)})
                 val filter=m.optString("filter")
                 if(filter.isNotEmpty()){card.isFocusable=true;card.setOnClickListener{statusFilter=if(filter=="all"||statusFilter==filter)"" else filter;page=0;display()}}
             }
-            if(pair.size<columns)for(j in pair.size until columns)r.addView(View(this),LinearLayout.LayoutParams(0,dp(86),1f).apply{leftMargin=dp(8)})
+            if(pair.size<columns)for(j in pair.size until columns)r.addView(View(this),LinearLayout.LayoutParams(0,dp(76),1f).apply{leftMargin=dp(8)})
             grid.addView(r,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
         }
         val analytics=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray("cash_analytics"))
@@ -605,7 +636,7 @@ class MainActivity: Activity() {
             surface.removeAllViews()
             val labels=d.optJSONArray("labels")?:JSONArray()
             val series=jsonRows(d.optJSONArray("datasets")).filter{filter.isEmpty()||it.optString("label")==filter}
-            val chart=DashboardChart(this,labels,series,data.optString("type"),blue,ink,muted)
+            val chart=DashboardChart(this,labels,series,data.optString("type"),gold,ink,muted)
             surface.addView(chart,LinearLayout.LayoutParams(-1,dp(220)))
             val points=series.sumOf{(it.optJSONArray("data")?:JSONArray()).length()}
             if(points==0)surface.addView(centered("No data for this period",13f,muted))
@@ -645,7 +676,7 @@ class MainActivity: Activity() {
         box.addView(txt("Stock Out & Cash Analytics",16f,ink,true));space(box,8)
         val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
         val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
-        val hd=row().apply{setBackgroundColor(Color.rgb(241,245,249))};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp(44)))};grid.addView(hd)
+        val hd=row().apply{setBackgroundColor(Color.rgb(241,245,249))};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp(40)))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
         for(r in data.subList(start,end)){
             val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
@@ -689,8 +720,8 @@ class MainActivity: Activity() {
         val offset=tableScroll.scrollX;table.removeAllViews()
         summary.text=active.title+"  ·  "+filtered.size
         val heading=row().apply{setBackgroundColor(Color.rgb(241,245,249))}
-        for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(44)))}
-        heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(44)));table.addView(heading)
+        for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(40)))}
+        heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
             val tr=row().apply{setBackgroundColor(if(index%2==0)white else Color.rgb(248,250,252))}
             for(c in cols){
@@ -701,12 +732,12 @@ class MainActivity: Activity() {
                 if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
                 if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
                 val color=when{fileCol->blue;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
-                val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(7),dp(7),dp(7));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
+                val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openLinks(arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
-                tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp(56)))
+                tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp(54)))
             }
-            tr.addView(button("Edit",false).apply{setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(94),dp(42)))
+            tr.addView(button("Edit",false).apply{withIcon("edit",gold,14);setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(94),dp(42)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Tap Refresh." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
@@ -748,7 +779,7 @@ class MainActivity: Activity() {
                 readers[field]={options.getOrNull(spinner.selectedItemPosition-1)?.let{value(it,"id")}?:""};continue
             }
             val edit=EditText(this).apply{
-                background=fieldBackground();setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46);textSize=15f;isSingleLine=field!="memo";inputType=InputType.TYPE_CLASS_TEXT
+                background=fieldBackground();setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46);textSize=14f;typeface=uiFont();isSingleLine=field!="memo";inputType=InputType.TYPE_CLASS_TEXT
                 if(field in setOf("purchase","sell","spent","cash_received","deposit_amount","payment_amount","balance","remaining_balance","card_limit"))inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 if(field=="card_number"){inputType=InputType.TYPE_CLASS_NUMBER;filters=arrayOf(android.text.InputFilter.LengthFilter(4));hint="Last 4 digits only"}
                 if(field=="voucher_pin")inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD

@@ -11,3 +11,6 @@ Login v1.1.1 mirrors the original website's golden header and footer, shield wel
 
 ## Version 1.2.0 dashboard
 Native Tailwind-inspired slate-violet palette, responsive persistent/overlay navigation, bordered stat cards, horizontally paginated searchable tables, and native trend/donut/bar charts. The read-only dashboard API supplies the four web page contexts, website financial year/month filtering, derived financial totals, cash analytics and joined card/bank rows. Sensitive list fields such as voucher PINs and statement passwords remain protected; the existing authenticated record detail form shows editable values as appropriate. Statement links and receipt analytics are displayed; advanced statement upload/deletion and special cash receipt editing are still website workflows. No live data migration or credential replacement.
+
+## Version 1.2.1
+Refined compact native typography with regular/medium sans-serif weights, gold outline dashboard and navigation icons, and a multi-shade gold chart palette with matching legends. Existing API, financial filters, screens, data handling and signing identity are unchanged.

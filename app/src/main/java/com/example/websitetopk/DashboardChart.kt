@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.View
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,15 +18,16 @@ import kotlin.math.ceil
 class DashboardChart(context:Context, private val labels:JSONArray, private val series:List<JSONObject>,
                      private val mode:String, private val accent:Int, private val ink:Int, private val muted:Int):View(context) {
     companion object {
-        val palette=intArrayOf(0xff6d28d9.toInt(),0xff16a34a.toInt(),0xff2563eb.toInt(),0xffd97706.toInt(),0xffe11d48.toInt(),0xff0891b2.toInt(),0xff64748b.toInt(),0xff9333ea.toInt())
+        // Alternating light/dark gold shades preserve a clear distinction between series.
+        val palette=intArrayOf(0xffb77912.toInt(),0xffe8b84c.toInt(),0xff805012.toInt(),0xfff5d783.toInt(),0xffcb8d27.toInt(),0xff9a650e.toInt(),0xffeabf70.toInt(),0xff6f460b.toInt())
     }
-    private val p=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val p=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
     private val scale=resources.displayMetrics.density
     private fun d(v:Float)=v*scale
     private val values=series.map{it.optJSONArray("data")?:JSONArray()}
     init {contentDescription="Data chart with ${labels.length()} categories; see data values below";importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_YES}
     private fun label(c:Canvas,s:String,x:Float,y:Float,size:Float,color:Int,center:Boolean=false){
-        p.color=color;p.style=Paint.Style.FILL;p.textSize=d(size);p.textAlign=if(center)Paint.Align.CENTER else Paint.Align.LEFT;c.drawText(s,x,y,p)
+        p.color=color;p.style=Paint.Style.FILL;p.textSize=size*resources.displayMetrics.scaledDensity;p.textAlign=if(center)Paint.Align.CENTER else Paint.Align.LEFT;c.drawText(s,x,y,p)
     }
     override fun onDraw(canvas:Canvas){
         super.onDraw(canvas)
@@ -61,8 +63,8 @@ class DashboardChart(context:Context, private val labels:JSONArray, private val 
             for((idx,a) in values.withIndex()){
                 val path=Path();val points=(0 until n).map{i->(left+(i+0.5f)*plotW/n) to yy(a.optDouble(i,0.0))}
                 points.forEachIndexed{i,(x,y)->if(i==0)path.moveTo(x,y) else path.lineTo(x,y)}
-                p.style=Paint.Style.STROKE;p.strokeWidth=d(2.2f);p.color=palette[idx%palette.size];canvas.drawPath(path,p)
-                p.style=Paint.Style.FILL;points.forEach{(x,y)->canvas.drawCircle(x,y,d(3.5f),p)}
+                p.style=Paint.Style.STROKE;p.strokeWidth=d(1.8f);p.color=palette[idx%palette.size];canvas.drawPath(path,p)
+                p.style=Paint.Style.FILL;points.forEach{(x,y)->canvas.drawCircle(x,y,d(2.8f),p)}
             }
         }else{
             val group=plotW/n
