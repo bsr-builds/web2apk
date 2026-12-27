@@ -166,12 +166,23 @@ class MainActivity: Activity() {
     private var updateButton:Button?=null
     private var updateText:TextView?=null
     private var updateProgress:ProgressBar?=null
-    private val navy=Color.rgb(11,23,43);private val ink=Color.rgb(15,23,42)
-    private val accent=0xff955f08.toInt();private val muted=Color.rgb(100,116,139)
-    private val gold=0xffa66b08.toInt();private val goldLight=0xfff4cf75.toInt();private val goldBg=0xfffff7df.toInt()
-    private val white=Color.WHITE;private val bg=Color.rgb(248,250,252)
-    private val green=Color.rgb(22,163,74);private val amber=Color.rgb(217,119,6)
-    private val teal=Color.rgb(37,99,235);private val red=Color.rgb(225,29,72)
+    private var appearance=OsrAppearance()
+    private val navy=Color.rgb(11,23,43)
+    private val ink get()=if(appearance.dark)0xffe8edf5.toInt() else 0xff0f172a.toInt()
+    private val muted get()=if(appearance.dark)0xffb4c1d2.toInt() else 0xff64748b.toInt()
+    private val accent get()=appearance.palette.primary
+    private val gold get()=if(appearance.dark)appearance.palette.light else accent
+    private val goldLight get()=appearance.palette.light
+    private val goldBg get()=if(appearance.dark)appearance.palette.deep else appearance.palette.pale
+    private val white=Color.WHITE
+    private val surface get()=if(appearance.dark)0xff172331.toInt() else white
+    private val bg get()=if(appearance.dark)0xff0e1723.toInt() else 0xfff8fafc.toInt()
+    private val tableHeader get()=if(appearance.dark)0xff263344.toInt() else 0xfff1f5f9.toInt()
+    private val green get()=if(appearance.dark)0xff86efac.toInt() else 0xff16a34a.toInt()
+    private val amber get()=if(appearance.dark)0xfffbbf24.toInt() else 0xffd97706.toInt()
+    private val red get()=if(appearance.dark)0xfffda4af.toInt() else 0xffe11d48.toInt()
+    private var loginEmailInput:EditText?=null
+    private var loginPasswordInput:EditText?=null
     private lateinit var content:LinearLayout
     private lateinit var grid:LinearLayout
     private lateinit var chartsBox:LinearLayout
@@ -182,8 +193,8 @@ class MainActivity: Activity() {
     private var fullDashboard=false
     private var analyticsPage=0
     private var cacheKey=""
-    private val border=Color.rgb(226,232,240)
-    private fun panelBg(radius:Int=10)=GradientDrawable().apply{setColor(white);cornerRadius=dp(radius).toFloat();setStroke(dp(1),border)}
+    private val border get()=if(appearance.dark)0xff35465a.toInt() else 0xffe2e8f0.toInt()
+    private fun panelBg(radius:Int=10)=GradientDrawable().apply{setColor(surface);cornerRadius=dp(radius).toFloat();setStroke(dp(1),border)}
     private fun jsonRows(arr:JSONArray?):List<JSONObject> = if(arr==null) emptyList() else (0 until arr.length()).mapNotNull{arr.optJSONObject(it)}
     private fun groupKey(s:Section=active)=when(s.key){"orders"->"orders";"gift_cards"->"gift_cards";"bank_accounts","debit_cards","cash_deposits"->"banking";else->"billing"}
     private fun periodYear()=yearValues[chosenYear.coerceIn(0,yearValues.lastIndex)]
@@ -232,8 +243,9 @@ class MainActivity: Activity() {
     private var pendingFileLabel:TextView?=null
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     private fun rounded(c:Int,r:Int=14)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
-    private fun uiFont(medium:Boolean=false)=Typeface.create(if(medium)"sans-serif-medium" else "sans-serif",Typeface.NORMAL)
-    private fun uiSize(size:Float)=(size*0.92f).coerceAtLeast(10f)
+    private fun uiFont(medium:Boolean=false)=appearance.font(medium)
+    private fun uiSize(size:Float)=(size*0.92f*appearance.scale).coerceAtLeast(9f)
+    private fun controlSize(size:Float)=size*appearance.scale
     private fun txt(value:String,size:Float=14f,color:Int=ink,bold:Boolean=false)=TextView(this).apply{
         text=value;textSize=uiSize(size);setTextColor(color);typeface=uiFont(bold);includeFontPadding=false
     }
@@ -242,12 +254,12 @@ class MainActivity: Activity() {
         setCompoundDrawablesRelative(icon(name,color,size),null,null,null);compoundDrawablePadding=dp(7)
     }
     private fun button(value:String,primary:Boolean=true)=Button(this).apply{
-        text=value;isAllCaps=false;textSize=12f;typeface=uiFont(true);includeFontPadding=false;setTextColor(if(primary)white else accent)
+        text=value;isAllCaps=false;textSize=controlSize(12f);typeface=uiFont(true);includeFontPadding=false;setTextColor(if(primary)white else gold)
         background=rounded(if(primary)accent else goldBg,6);minHeight=dp(40);minimumHeight=0;minWidth=0;minimumWidth=0
         setPadding(dp(10),0,dp(10),0)
     }
-    private fun gradient(r:Int=0)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff9a6208.toInt(),0xff784809.toInt())).apply{cornerRadius=dp(r).toFloat()}
-    private fun fieldBackground()=GradientDrawable().apply{setColor(white);cornerRadius=dp(8).toFloat();setStroke(dp(1),Color.rgb(218,220,224))}
+    private fun gradient(r:Int=0)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(accent,appearance.blend(accent,Color.BLACK,0.23f))).apply{cornerRadius=dp(r).toFloat()}
+    private fun fieldBackground()=GradientDrawable().apply{setColor(surface);cornerRadius=dp(8).toFloat();setStroke(dp(1),border)}
     private fun centered(value:String,size:Float,color:Int,bold:Boolean=false)=txt(value,size,color,bold).apply{gravity=Gravity.CENTER}
     private fun space(parent:LinearLayout,h:Int){parent.addView(View(this),LinearLayout.LayoutParams(-1,dp(h)))}
     private fun groupTitle(s:Section=active)=when(s.key){
@@ -272,13 +284,13 @@ class MainActivity: Activity() {
         if(tail!=null)addView(tail,LinearLayout.LayoutParams(-2,-2).apply{leftMargin=dp(8)})
     }
     private fun header(menu:Boolean):LinearLayout {
-        val top=row().apply{setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(white)}
+        val top=row().apply{setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(surface)}
         if(menu)top.addView(button("",false).apply{withIcon("menu");gravity=Gravity.CENTER;setPadding(dp(13),0,dp(13),0);contentDescription="Open navigation";setOnClickListener{toggleDrawer()}},LinearLayout.LayoutParams(dp(46),dp(44)).apply{rightMargin=dp(10)})
         val middle=column().apply{gravity=Gravity.CENTER_VERTICAL}
         middle.addView(txt(groupTitle(),20f,ink,true))
         middle.addView(txt("Manage your OSR records",12f,muted))
         top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
-        top.addView(centered("OSR",12f,gold,true).apply{background=rounded(goldBg,22)},LinearLayout.LayoutParams(dp(44),dp(44)))
+        top.addView(button("",false).apply{withIcon("settings",gold,20);setPadding(dp(12),0,dp(12),0);gravity=Gravity.CENTER;contentDescription="Settings";setOnClickListener{showSettings()}},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -288,7 +300,13 @@ class MainActivity: Activity() {
     private fun money(n:Double)=IndianNumbers.money(n)
     private fun dateToday()=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date())
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
+    private fun applyAppearanceTheme(){
+        val name=if(appearance.dark)"Theme.WebsiteToAPK.Dark" else "Theme.WebsiteToAPK"
+        val id=resources.getIdentifier(name,"style",packageName)
+        setTheme(if(id!=0)id else if(appearance.dark)android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
+    }
     override fun onCreate(state:Bundle?){
+        appearance=OsrAppearance.load(this);applyAppearanceTheme()
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor=navy;window.navigationBarColor=navy
@@ -307,17 +325,17 @@ class MainActivity: Activity() {
         scaleType=ImageView.ScaleType.FIT_CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private fun loginText(value:String,size:Float,color:Int,bold:Boolean=false)=centered(value,size,color,bold).apply{
-        textSize=size;includeFontPadding=false;typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL)
+        textSize=controlSize(size);includeFontPadding=false;typeface=uiFont(bold)
     }
     private data class LoginField(val box:FrameLayout,val input:EditText,val feedback:TextView,val refresh:(Boolean)->Unit)
     private fun loginInput(h:String,iconName:String,type:Int):LoginField {
-        val subtle=Color.rgb(98,108,113);val fill=Color.WHITE;val dark=Color.rgb(15,23,42)
+        val subtle=muted;val fill=surface;val dark=ink
         val container=FrameLayout(this)
         val isPassword=(type and InputType.TYPE_MASK_VARIATION)==InputType.TYPE_TEXT_VARIATION_PASSWORD
         val input=EditText(this).apply{
             setSingleLine(true);inputType=type
             if(isPassword)transformationMethod=android.text.method.PasswordTransformationMethod.getInstance()
-            textSize=13f;setTextColor(dark);setHintTextColor(Color.TRANSPARENT)
+            textSize=controlSize(13f);typeface=uiFont();setTextColor(dark);setHintTextColor(Color.TRANSPARENT)
             hint=h;setPadding(dp(11),dp(15),dp(if(isPassword)54 else 11),0)
             setBackgroundColor(Color.TRANSPARENT);includeFontPadding=false
             isSaveEnabled=false
@@ -326,7 +344,7 @@ class MainActivity: Activity() {
         container.addView(input,FrameLayout.LayoutParams(-1,-1))
         val labelRow=row().apply{gravity=Gravity.CENTER_VERTICAL;isClickable=false;isFocusable=false;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS}
         val symbol=loginIcon(iconName,subtle);labelRow.addView(symbol,LinearLayout.LayoutParams(dp(13),dp(13)).apply{rightMargin=dp(7)})
-        val label=txt(h,13f,subtle).apply{textSize=13f;includeFontPadding=false}
+        val label=txt(h,13f,subtle).apply{textSize=controlSize(13f);includeFontPadding=false}
         labelRow.addView(label)
         container.addView(labelRow,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply{leftMargin=dp(11)})
         if(isPassword){
@@ -355,9 +373,9 @@ class MainActivity: Activity() {
             val raised=input.hasFocus()||input.text.isNotEmpty()
             val lp=labelRow.layoutParams as FrameLayout.LayoutParams
             lp.topMargin=dp(if(raised)7 else 17);labelRow.layoutParams=lp
-            label.textSize=if(raised)10f else 13f
+            label.textSize=controlSize(if(raised)10f else 13f)
             symbol.layoutParams=LinearLayout.LayoutParams(dp(if(raised)10 else 13),dp(if(raised)10 else 13)).apply{rightMargin=dp(7)}
-            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())accent else Color.rgb(226,232,240))}
+            container.background=GradientDrawable().apply{setColor(fill);cornerRadius=dp(6).toFloat();setStroke(dp(if(input.hasFocus()||invalid)2 else 1),if(invalid)red else if(input.hasFocus())gold else border)}
         }
         input.setOnFocusChangeListener{_,_->update(invalid)}
         input.addTextChangedListener(object:TextWatcher{
@@ -369,7 +387,7 @@ class MainActivity: Activity() {
         return LoginField(container,input,feedback,{update(it)})
     }
     private fun renderUpdateControls(){
-        if(loggedIn||isDestroyed)return
+        if(isDestroyed)return
         updateText?.text="Installed v"+updater.currentVersion()+" · "+updateStatus
         updateButton?.apply{
             text=when{checkingUpdate->"Checking…";downloadingUpdate->"Downloading / verifying…";updateRelease!=null->"Install v"+updateRelease!!.version;else->"Check for updates"}
@@ -395,18 +413,18 @@ class MainActivity: Activity() {
         if(downloadingUpdate||checkingUpdate)return
         downloadingUpdate=true;updateProgress?.progress=0;updateStatus="Downloading official APK…";renderUpdateControls()
         updatesExecutor.execute{
-            val result=runCatching{updater.download(release){percent->runOnUiThread{if(!isDestroyed&&!loggedIn){updateProgress?.progress=percent;updateStatus=if(percent==100)"Verifying signed APK…" else "Downloading $percent%";renderUpdateControls()}}}}
+            val result=runCatching{updater.download(release){percent->runOnUiThread{if(!isDestroyed){updateProgress?.progress=percent;updateStatus=if(percent==100)"Verifying signed APK…" else "Downloading $percent%";renderUpdateControls()}}}}
             runOnUiThread{if(!isDestroyed){
                 downloadingUpdate=false
                 result.onSuccess{
                     updateStatus="Verified. Ready to install."
-                    if(!loggedIn)runCatching{if(!updater.install(this)){updateStatus="Allow Install unknown apps, then tap Install again."}}.onFailure{updateStatus="Could not open Android installer. Tap to retry."}
+                    if(updateButton?.isAttachedToWindow==true)runCatching{if(!updater.install(this)){updateStatus="Allow Install unknown apps, then tap Install again."}}.onFailure{updateStatus="Could not open Android installer. Tap to retry."}
                 }.onFailure{updateStatus=it.message?.take(110)?:"Update failed. Tap to retry."}
                 renderUpdateControls()
             }}
         }
     }
-    private fun addLoginUpdater(panel:LinearLayout){
+    private fun addUpdateControls(panel:LinearLayout,login:Boolean=false){
         val card=column().apply{background=panelBg(9);setPadding(dp(10),dp(10),dp(10),dp(10))}
         updateText=txt("",12f,muted).apply{gravity=Gravity.CENTER};card.addView(updateText)
         space(card,6)
@@ -414,17 +432,18 @@ class MainActivity: Activity() {
         card.addView(updateButton,LinearLayout.LayoutParams(-1,dp(44)))
         updateProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progressTintList=android.content.res.ColorStateList.valueOf(accent);visibility=View.GONE}
         card.addView(updateProgress,LinearLayout.LayoutParams(-1,dp(5)).apply{topMargin=dp(6)})
+        if(login){space(card,8);card.addView(button("Settings",false).apply{withIcon("settings",gold,16);setOnClickListener{showSettings()}},LinearLayout.LayoutParams(-1,dp(42)))}
         panel.addView(card);renderUpdateControls()
         if(!updateChecked&&!checkingUpdate)checkUpdate()
     }
-    private fun showLogin(){
+    private fun showLogin(prefillEmail:String="",prefillPassword:String=""){
         loggedIn=false;ready=false;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
         val scroll=ScrollView(this).apply{isFillViewport=true;isVerticalScrollBarEnabled=false}
         root.addView(scroll,LinearLayout.LayoutParams(-1,-1))
-        val pageColumn=column().apply{setBackgroundColor(Color.rgb(248,250,252))}
+        val pageColumn=column().apply{setBackgroundColor(bg)}
         scroll.addView(pageColumn,FrameLayout.LayoutParams(-1,-2))
         val top=row().apply{setPadding(dp(20),0,dp(20),0);setBackgroundColor(accent);elevation=dp(4).toFloat()}
         val left=FrameLayout(this)
@@ -438,9 +457,9 @@ class MainActivity: Activity() {
         pageColumn.addView(top,LinearLayout.LayoutParams(-1,dp(80)))
         val main=column().apply{gravity=Gravity.CENTER;setPadding(dp(10),dp(15),dp(10),dp(15))}
         pageColumn.addView(main,LinearLayout.LayoutParams(-1,-2,1f))
-        val wrap=column().apply{gravity=Gravity.CENTER;setPadding(dp(20),dp(20),dp(20),dp(20));background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(248,250,252),Color.rgb(233,236,239)))}
+        val wrap=column().apply{gravity=Gravity.CENTER;setPadding(dp(20),dp(20),dp(20),dp(20));background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(bg,tableHeader))}
         main.addView(wrap,LinearLayout.LayoutParams(-1,-2,1f))
-        val card=column().apply{background=rounded(white,20);clipToOutline=true;elevation=dp(11).toFloat()}
+        val card=column().apply{background=rounded(surface,20);clipToOutline=true;elevation=dp(11).toFloat()}
         val widthDp=(resources.configuration.screenWidthDp-60).coerceIn(240,450)
         wrap.addView(card,LinearLayout.LayoutParams(dp(widthDp),-2))
         val banner=column().apply{background=gradient();gravity=Gravity.CENTER;setPadding(dp(20),dp(30),dp(20),dp(30))}
@@ -453,12 +472,14 @@ class MainActivity: Activity() {
         card.addView(banner)
         val panel=column().apply{setPadding(dp(if(compact)20 else 30),dp(if(compact)30 else 40),dp(if(compact)20 else 30),dp(if(compact)30 else 40))}
         card.addView(panel,LinearLayout.LayoutParams(-1,-2))
-        panel.addView(loginText("ORDER MANAGEMENT SYSTEM",14f,Color.rgb(31,33,33),true).apply{letterSpacing=0.08f})
+        panel.addView(loginText("ORDER MANAGEMENT SYSTEM",14f,ink,true).apply{letterSpacing=0.08f})
         space(panel,8)
         panel.addView(loginText("Please enter your credentials to access the dashboard",13f,muted).apply{setLineSpacing(dp(2).toFloat(),1f)})
         space(panel,30)
         val email=loginInput("Email Address","envelope",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
         val password=loginInput("Password","lock",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        loginEmailInput=email.input;loginPasswordInput=password.input
+        email.input.setText(prefillEmail);password.input.setText(prefillPassword)
         password.input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
         email.input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
         panel.addView(email.box,LinearLayout.LayoutParams(-1,dp(50)));panel.addView(email.feedback);space(panel,20)
@@ -469,18 +490,18 @@ class MainActivity: Activity() {
         panel.addView(sign,LinearLayout.LayoutParams(-1,dp(44)))
         val status=loginText("",12f,red).apply{visibility=View.GONE}
         panel.addView(status)
-        space(panel,12);addLoginUpdater(panel)
+        space(panel,12);addUpdateControls(panel,true)
         space(panel,20)
         // Website's blue security information panel, including the full inactivity notice.
         val notice=row().apply{
-            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xffe3f2fd.toInt(),0xffbbdefb.toInt())).apply{cornerRadius=dp(8).toFloat()}
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,if(appearance.dark)intArrayOf(0xff18344c.toInt(),0xff172f43.toInt()) else intArrayOf(0xffe3f2fd.toInt(),0xffbbdefb.toInt())).apply{cornerRadius=dp(8).toFloat()}
             clipToOutline=true;gravity=Gravity.CENTER_VERTICAL
         }
         notice.addView(View(this).apply{setBackgroundColor(0xff2196f3.toInt())},LinearLayout.LayoutParams(dp(4),-1))
         val noticeBody=row().apply{setPadding(dp(12),dp(15),dp(15),dp(15));gravity=Gravity.TOP}
-        noticeBody.addView(loginIcon("circle_info",0xff1976d2.toInt()),LinearLayout.LayoutParams(dp(12),dp(12)).apply{topMargin=dp(2);rightMargin=dp(7)})
+        noticeBody.addView(loginIcon("circle_info",if(appearance.dark)0xff93c5fd.toInt() else 0xff1976d2.toInt()),LinearLayout.LayoutParams(dp(12),dp(12)).apply{topMargin=dp(2);rightMargin=dp(7)})
         val security=android.text.SpannableString("Security Notice: Your session will expire after 15 minutes of inactivity for security purposes.").apply{setSpan(android.text.style.StyleSpan(Typeface.BOLD),0,16,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
-        noticeBody.addView(txt("",11.7f,0xff1976d2.toInt()).apply{text=security;includeFontPadding=false;setLineSpacing(dp(2).toFloat(),1f)},LinearLayout.LayoutParams(0,-2,1f))
+        noticeBody.addView(txt("",11.7f,if(appearance.dark)0xffbfdbfe.toInt() else 0xff1976d2.toInt()).apply{text=security;includeFontPadding=false;setLineSpacing(dp(2).toFloat(),1f)},LinearLayout.LayoutParams(0,-2,1f))
         notice.addView(noticeBody,LinearLayout.LayoutParams(0,-2,1f));panel.addView(notice,LinearLayout.LayoutParams(-1,-2))
         val footer=loginText("© "+today.get(Calendar.YEAR)+" Order Management System v8.7 - Enhanced Edition",11f,white).apply{background=gradient();setPadding(dp(8),0,dp(8),0)}
         pageColumn.addView(footer,LinearLayout.LayoutParams(-1,dp(60)))
@@ -513,6 +534,72 @@ class MainActivity: Activity() {
         email.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_NEXT){password.input.requestFocus();true}else false}
         password.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit();true}else false}
     }
+    private fun showSettings(){
+        if(isDestroyed)return
+        val previousText=updateText;val previousButton=updateButton;val previousProgress=updateProgress
+        val dialog=android.app.Dialog(this)
+        val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
+        val close=button("×",false).apply{contentDescription="Close settings";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
+        val header=sectionHeader("Settings","settings")
+        header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
+        val body=column().apply{setPadding(dp(14),dp(12),dp(14),dp(16))}
+        val appearanceCard=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
+        appearanceCard.addView(txt("Appearance",17f,ink,true));space(appearanceCard,10)
+        fun option(label:String,labels:List<String>,selected:Int):Spinner{
+            appearanceCard.addView(txt(label,13f,muted,true));space(appearanceCard,4)
+            val picker=spinner(labels,selected)
+            appearanceCard.addView(picker,LinearLayout.LayoutParams(-1,dp(48)));space(appearanceCard,10)
+            return picker
+        }
+        val mode=option("Display mode",listOf("Light mode","Dark mode"),if(appearance.dark)1 else 0)
+        val theme=option("Colour theme",OsrAppearance.themes.map{it.name},appearance.theme)
+        val fontSize=option("Font size",OsrAppearance.sizes,appearance.size)
+        val fontStyle=option("Font style",OsrAppearance.styles,appearance.style)
+        val preview=column().apply{setPadding(dp(12),dp(10),dp(12),dp(10))}
+        val sampleTitle=txt("Preview · Orders Management",15f,ink,true)
+        val sampleAmount=txt("₹1,23,456.78",18f,ink,true)
+        val sampleLabel=txt("Total sale amount",12f,muted)
+        preview.addView(sampleTitle);space(preview,5);preview.addView(sampleAmount);preview.addView(sampleLabel)
+        appearanceCard.addView(preview)
+        fun selection()=OsrAppearance(mode.selectedItemPosition==1,theme.selectedItemPosition.coerceAtLeast(0),fontSize.selectedItemPosition.coerceAtLeast(0),fontStyle.selectedItemPosition.coerceAtLeast(0))
+        fun refreshPreview(){
+            val a=selection();val textColor=if(a.dark)0xffe8edf5.toInt() else 0xff0f172a.toInt()
+            preview.background=rounded(if(a.dark)a.palette.deep else a.palette.pale,8)
+            sampleTitle.apply{typeface=a.font(true);textSize=15f*a.scale;setTextColor(if(a.dark)a.palette.light else a.palette.primary)}
+            sampleAmount.apply{typeface=a.font(true);textSize=18f*a.scale;setTextColor(textColor)}
+            sampleLabel.apply{typeface=a.font();textSize=12f*a.scale;setTextColor(textColor)}
+        }
+        val listener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(p:AdapterView<*>?){}
+            override fun onItemSelected(p:AdapterView<*>?,v:View?,position:Int,id:Long){refreshPreview()}
+        }
+        listOf(mode,theme,fontSize,fontStyle).forEach{it.onItemSelectedListener=listener}
+        refreshPreview();body.addView(appearanceCard);space(body,12)
+        body.addView(txt("App Updates",17f,ink,true));space(body,6)
+        addUpdateControls(body)
+        val settingsUpdateText=updateText
+        space(body,10);body.addView(txt("Updates are checked against official OSR GitHub releases. Android will ask before installing.",12f,muted))
+        val scroll=ScrollView(this).apply{addView(body)}
+        shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
+        footer.addView(button("Reset",false).apply{setOnClickListener{mode.setSelection(0);theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0);refreshPreview()}},LinearLayout.LayoutParams(-2,dp(44)))
+        footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        footer.addView(button("Cancel",false).apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
+        footer.addView(button("Save").apply{withIcon("save",white,15);setOnClickListener{
+            val selected=selection();if(selected==appearance){dialog.dismiss();return@setOnClickListener}
+            val oldEmail=if(!loggedIn)loginEmailInput?.text?.toString().orEmpty() else ""
+            val oldPassword=if(!loggedIn)loginPasswordInput?.text?.toString().orEmpty() else ""
+            val query=if(loggedIn&&::search.isInitialized)search.text.toString()else ""
+            appearance=selected;selected.save(this@MainActivity);dialog.dismiss();applyAppearanceTheme()
+            if(loggedIn){showHome();if(query.isNotBlank()&&::search.isInitialized)search.setText(query)}
+            else showLogin(oldEmail,oldPassword)
+            toast("Appearance saved.")
+        }},LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
+        dialog.setOnDismissListener{
+            if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
+        }
+        dialog.setContentView(shell);dialog.show();dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(580)),minOf((resources.displayMetrics.heightPixels*0.87).toInt(),dp(760)))}
+    }
     private fun navPanel():ScrollView {
         val menu=column().apply{setBackgroundColor(navy);setPadding(dp(12),dp(22),dp(12),dp(20))}
         val brand=row();brand.addView(loginIcon("boxes_stacked",goldLight),LinearLayout.LayoutParams(dp(30),dp(30)).apply{rightMargin=dp(10)})
@@ -522,7 +609,7 @@ class MainActivity: Activity() {
         destinations.forEachIndexed{i,sec->
             val activeGroup=groupKey(sec)==groupKey()
             menu.addView(button(groupTitle(sec),activeGroup).apply{
-                withIcon(listOf("orders","gift","bank","card")[i],goldLight,18);textSize=12f;gravity=Gravity.CENTER_VERTICAL;setTextColor(if(activeGroup)white else Color.rgb(226,232,240))
+                withIcon(listOf("orders","gift","bank","card")[i],goldLight,18);textSize=controlSize(12f);gravity=Gravity.CENTER_VERTICAL;setTextColor(if(activeGroup)white else Color.rgb(226,232,240))
                 background=rounded(if(activeGroup)accent else navy,7)
                 setOnClickListener{closeDrawer();switchSection(sec)}
             },LinearLayout.LayoutParams(-1,dp(46)).apply{bottomMargin=dp(5)})
@@ -530,6 +617,7 @@ class MainActivity: Activity() {
         space(menu,24);val acct=column().apply{background=rounded(Color.rgb(22,36,58),10);setPadding(dp(12),dp(14),dp(12),dp(14))}
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
+        menu.addView(button("Settings",false).apply{withIcon("settings",goldLight);setTextColor(white);background=rounded(0xff1e293b.toInt(),7);setOnClickListener{closeDrawer();showSettings()}},LinearLayout.LayoutParams(-1,dp(44)).apply{bottomMargin=dp(6)})
         menu.addView(button("Logout",false).apply{withIcon("logout",goldLight);setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
             closeDrawer();loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
         }},LinearLayout.LayoutParams(-1,dp(46)))
@@ -550,16 +638,16 @@ class MainActivity: Activity() {
         adapter=object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_spinner_item,values){
             init{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
             override fun getView(position:Int,convertView:View?,parent:ViewGroup):View=super.getView(position,convertView,parent).apply{
-                (this as? TextView)?.apply{typeface=uiFont();textSize=12f;setTextColor(ink);includeFontPadding=false}
+                (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(12f);setTextColor(ink);includeFontPadding=false}
             }
             override fun getDropDownView(position:Int,convertView:View?,parent:ViewGroup):View=super.getDropDownView(position,convertView,parent).apply{
-                (this as? TextView)?.apply{typeface=uiFont();textSize=13f;setTextColor(ink)}
+                (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(13f);setTextColor(ink)}
             }
         }
-        background=fieldBackground();setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
+        background=fieldBackground();setPopupBackgroundDrawable(rounded(surface,8));setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
-        ready=false;closeDrawer();setRoot()
+        ready=false;closeDrawer();updateText=null;updateButton=null;updateProgress=null;loginEmailInput=null;loginPasswordInput=null;setRoot()
         val wide=resources.configuration.screenWidthDp>=820
         val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         root.addView(shell,LinearLayout.LayoutParams(-1,-1))
@@ -581,7 +669,7 @@ class MainActivity: Activity() {
         selectors.addView(month,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(6)})
         selectors.addView(year,LinearLayout.LayoutParams(0,dp(44),1f))
         space(filterPanel,8);filterPanel.addView(selectors);content.addView(filterPanel);space(content,12)
-        fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)accent else goldBg,6);monthButton.setTextColor(if(monthly)white else accent);yearButton.background=rounded(if(!monthly)accent else goldBg,6);yearButton.setTextColor(if(!monthly)white else accent)}
+        fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)accent else goldBg,6);monthButton.setTextColor(if(monthly)white else gold);yearButton.background=rounded(if(!monthly)accent else goldBg,6);yearButton.setTextColor(if(!monthly)white else gold)}
         monthButton.setOnClickListener{if(!monthly){monthly=true;mode();cacheKey="";loadSection()}}
         yearButton.setOnClickListener{if(monthly){monthly=false;mode();cacheKey="";loadSection()}}
         reset.setOnClickListener{monthly=false;chosenYear=0;chosenMonth=monthValues.indexOf(today.get(Calendar.MONTH)+1);year.setSelection(0);month.setSelection(chosenMonth);statusFilter="";mode();cacheKey="";loadSection()}
@@ -595,7 +683,7 @@ class MainActivity: Activity() {
         grid=column();content.addView(grid);space(content,8)
         val group=groupSections()
         if(group.size>1){
-            val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=12f;setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(46),1f).apply{rightMargin=dp(5)})};content.addView(tabs);space(content,10)
+            val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=controlSize(12f);setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(46),1f).apply{rightMargin=dp(5)})};content.addView(tabs);space(content,10)
         }
         val actions=row();refresh=button("Refresh",false).apply{withIcon("refresh");setOnClickListener{cacheKey="";loadSection()}}
         add=button(when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{withIcon("plus",goldLight);setOnClickListener{openForm(null)}}
@@ -603,7 +691,7 @@ class MainActivity: Activity() {
         val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
         summary=txt("",12f,white,true);box.addView(sectionHeader(sectionTitle(),sectionIcon(),summary),LinearLayout.LayoutParams(-1,-2))
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
-        search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=12f;typeface=uiFont();includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
+        search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=controlSize(12f);typeface=uiFont();setTextColor(ink);setHintTextColor(muted);includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
         val sizes=spinner(listOf("10","25","50"),0)
         controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f));controls.addView(sizes,LinearLayout.LayoutParams(dp(68),dp(42)).apply{leftMargin=dp(8)})
         box.addView(controls)
@@ -615,7 +703,7 @@ class MainActivity: Activity() {
         }
         if(filters.isNotEmpty()){
             val r=row().apply{setPadding(dp(10),0,dp(10),dp(8))}
-            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=11f;setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else accent);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
+            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=controlSize(11f);setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else gold);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
             box.addView(r)
         }
         progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
@@ -702,7 +790,7 @@ class MainActivity: Activity() {
             }
             pair.forEachIndexed{i,m->
                 val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else IndianNumbers.units(m.optString("value"))
-                val card=row().apply{background=panelBg(9);minimumHeight=dp(76);setPadding(dp(8),dp(9),dp(8),dp(9))}
+                val card=row().apply{background=panelBg(9);minimumHeight=dp((76*appearance.scale.coerceAtLeast(1f)).roundToInt());setPadding(dp(8),dp(9),dp(8),dp(9))}
                 val badge=ImageView(this).apply{
                     setImageDrawable(icon(metricIcon(m),gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
                     background=rounded(goldBg,30);setPadding(dp(7),dp(7),dp(7),dp(7));importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -744,7 +832,7 @@ class MainActivity: Activity() {
             surface.removeAllViews()
             val labels=d.optJSONArray("labels")?:JSONArray()
             val series=jsonRows(d.optJSONArray("datasets")).filter{filter.isEmpty()||it.optString("label")==filter}
-            val chart=DashboardChart(this,labels,series,data.optString("type"),gold,ink,muted)
+            val chart=DashboardChart(this,labels,series,data.optString("type"),appearance.chartColors(),ink,muted,this@MainActivity.surface,border,uiFont(),appearance.scale)
             surface.addView(chart,LinearLayout.LayoutParams(-1,dp(220)))
             val points=series.sumOf{(it.optJSONArray("data")?:JSONArray()).length()}
             if(points==0)surface.addView(centered("No data for this period",13f,muted))
@@ -752,12 +840,12 @@ class MainActivity: Activity() {
             if(data.optString("type")=="donut"&&series.size==1){
                 val values=series[0].optJSONArray("data")?:JSONArray()
                 for(i in 0 until labels.length()){
-                    val r=row();r.addView(txt("●",12f,DashboardChart.palette[i%DashboardChart.palette.size]),LinearLayout.LayoutParams(dp(20),-2))
+                    val r=row();r.addView(txt("●",12f,appearance.chartColors()[i%appearance.chartColors().size]),LinearLayout.LayoutParams(dp(20),-2))
                     r.addView(txt(labels.optString(i),12f,muted),LinearLayout.LayoutParams(0,-2,1f));r.addView(txt(money(values.optDouble(i,0.0)),12f,ink,true));surface.addView(r,LinearLayout.LayoutParams(-1,dp(30)))
                 }
             }else{
                 series.forEachIndexed{i,ds->val a=ds.optJSONArray("data")?:JSONArray();val total=(0 until a.length()).sumOf{a.optDouble(it,0.0)}
-                    val line=row();line.addView(txt("●",12f,DashboardChart.palette[i%DashboardChart.palette.size]),LinearLayout.LayoutParams(dp(20),-2));line.addView(txt(ds.optString("label"),12f,muted),LinearLayout.LayoutParams(0,-2,1f));line.addView(txt(money(total),12f,ink,true));surface.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+                    val line=row();line.addView(txt("●",12f,appearance.chartColors()[i%appearance.chartColors().size]),LinearLayout.LayoutParams(dp(20),-2));line.addView(txt(ds.optString("label"),12f,muted),LinearLayout.LayoutParams(0,-2,1f));line.addView(txt(money(total),12f,ink,true));surface.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
                 }
             }
             if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View data",false).apply{setOnClickListener{
@@ -779,7 +867,7 @@ class MainActivity: Activity() {
     }
     private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>){
         val dialog=android.app.Dialog(this)
-        val shell=column().apply{background=rounded(white,14);clipToOutline=true}
+        val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
         val close=button("×",false).apply{contentDescription="Close";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
         val header=sectionHeader(title+" · View Data","trend")
         header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
@@ -788,11 +876,11 @@ class MainActivity: Activity() {
         val table=column().apply{background=panelBg();clipToOutline=true}
         val horizontal=HorizontalScrollView(this).apply{isFillViewport=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
         val heading=row().apply{setBackgroundColor(goldBg)}
-        heading.addView(centered("Period / Category",12f,accent,true),LinearLayout.LayoutParams(dp(148),dp(44)))
-        series.forEach{heading.addView(centered(it.optString("label"),12f,accent,true),LinearLayout.LayoutParams(dp(145),dp(44)))}
+        heading.addView(centered("Period / Category",12f,gold,true),LinearLayout.LayoutParams(dp(148),dp(44)))
+        series.forEach{heading.addView(centered(it.optString("label"),12f,gold,true),LinearLayout.LayoutParams(dp(145),dp(44)))}
         table.addView(heading)
         for(i in 0 until labels.length()){
-            val r=row().apply{setBackgroundColor(if(i%2==0)white else bg)}
+            val r=row().apply{setBackgroundColor(if(i%2==0)surface else bg)}
             r.addView(txt(labels.optString(i),13f,ink,true).apply{setPadding(dp(10),dp(8),dp(8),dp(8))},LinearLayout.LayoutParams(dp(148),-2))
             series.forEach{ds->val v=ds.optJSONArray("data")?.optDouble(i,0.0)?:0.0;r.addView(txt(money(v),13f,if(v<0)red else ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(8),dp(10),dp(8))},LinearLayout.LayoutParams(dp(145),-2))}
             table.addView(r,LinearLayout.LayoutParams(-1,-2));table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
@@ -811,7 +899,7 @@ class MainActivity: Activity() {
         val body=column().apply{setPadding(dp(10),dp(8),dp(10),dp(10))};box.addView(body)
         val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
         val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
-        val hd=row().apply{setBackgroundColor(Color.rgb(241,245,249))};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp(40)))};grid.addView(hd)
+        val hd=row().apply{setBackgroundColor(tableHeader)};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
         for(r in data.subList(start,end)){
             val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
@@ -854,11 +942,11 @@ class MainActivity: Activity() {
         val first=page*pageSize;val last=minOf(first+pageSize,filtered.size)
         val offset=tableScroll.scrollX;table.removeAllViews()
         summary.text=IndianNumbers.units(filtered.size.toString())
-        val heading=row().apply{setBackgroundColor(Color.rgb(241,245,249))}
-        for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(40)))}
+        val heading=row().apply{setBackgroundColor(tableHeader)}
+        for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))}
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
-            val tr=row().apply{setBackgroundColor(if(index%2==0)white else Color.rgb(248,250,252))}
+            val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
             for(c in cols){
                 val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
                 var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
@@ -867,11 +955,11 @@ class MainActivity: Activity() {
                 if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
                 else if(c.k in setOf("deposit_count","payment_count"))v=IndianNumbers.units(v)
                 if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
-                val color=when{fileCol->accent;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
+                val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openLinks(arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
-                tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp(54)))
+                tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
             tr.addView(button("Edit",false).apply{withIcon("edit",gold,14);setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(94),dp(42)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
@@ -988,7 +1076,7 @@ class MainActivity: Activity() {
             caption(parent,field)
             val v=value(record,field)
             if(field=="highlight_match"||field=="is_delivered"){
-                val sw=Switch(this).apply{isChecked=v in setOf("1","1.0","true","True");text=if(field=="is_delivered"){if(isChecked)"Delivered" else "Pending"}else "Highlight matching gift cards";setTextColor(if(isChecked)green else muted)}
+                val sw=Switch(this).apply{typeface=uiFont();textSize=controlSize(14f);thumbTintList=android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(gold,muted));isChecked=v in setOf("1","1.0","true","True");text=if(field=="is_delivered"){if(isChecked)"Delivered" else "Pending"}else "Highlight matching gift cards";setTextColor(if(isChecked)green else muted)}
                 sw.setOnCheckedChangeListener{_,checked->if(field=="is_delivered"){sw.text=if(checked)"Delivered" else "Pending";sw.setTextColor(if(checked)green else amber)}}
                 parent.addView(sw,LinearLayout.LayoutParams(-1,dp(48)));readers[field]={if(sw.isChecked)"1" else if(field=="highlight_match")"" else "0"};continue
             }
@@ -1012,7 +1100,7 @@ class MainActivity: Activity() {
             }
             if(field in dateFields){
                 val initial=readDate(field).ifBlank{if(key==null&&field in setOf("order_delivered","deposit_date","payment_date"))dateToday() else ""}
-                val pick=button(displayDate(initial),false).apply{typeface=uiFont();gravity=Gravity.START or Gravity.CENTER_VERTICAL;setTextColor(if(initial.isBlank())muted else ink);background=fieldBackground();withIcon("calendar",accent,17)}
+                val pick=button(displayDate(initial),false).apply{typeface=uiFont();gravity=Gravity.START or Gravity.CENTER_VERTICAL;setTextColor(if(initial.isBlank())muted else ink);background=fieldBackground();withIcon("calendar",gold,17)}
                 dateViews[field]=pick;dateValues[field]=initial
                 pick.setOnClickListener{
                     val cal=Calendar.getInstance()
@@ -1035,7 +1123,7 @@ class MainActivity: Activity() {
                     field=="memo"->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     else->InputType.TYPE_CLASS_TEXT
                 }
-                textSize=14f;typeface=uiFont();setTextColor(ink);setHintTextColor(muted);hint=placeholder(field)
+                textSize=controlSize(14f);typeface=uiFont();setTextColor(ink);setHintTextColor(muted);hint=placeholder(field)
                 background=if(field in moneyFields)rounded(Color.TRANSPARENT,0) else fieldBackground()
                 setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
                 if(field=="card_number")filters=arrayOf(android.text.InputFilter.LengthFilter(4))
@@ -1091,7 +1179,7 @@ class MainActivity: Activity() {
             refresh()
         }
         val dialog=android.app.Dialog(this)
-        val shell=column().apply{background=rounded(white,14);clipToOutline=true}
+        val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
         val objectName=when(section.key){"orders"->"Order";"gift_cards"->"Gift Card";"bank_accounts"->"Bank Account";"cash_deposits"->"Cash Deposit";"debit_cards"->"Debit Card";"credit_cards"->"Credit Card";else->"Bill Payment"}
         val close=button("×",false).apply{contentDescription="Close form";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
         val hd=sectionHeader((if(key==null)"ADD NEW " else "EDIT ")+objectName.uppercase(Locale.US),if(key==null)"plus" else "edit")
@@ -1102,7 +1190,7 @@ class MainActivity: Activity() {
         val footer=row().apply{setPadding(dp(12),dp(9),dp(12),dp(9))}
         val cancel=button("Cancel",false).apply{background=fieldBackground();setTextColor(muted);setOnClickListener{dialog.dismiss()}}
         val save=button(if(key==null)"Add "+objectName else "Save changes").apply{background=rounded(0xff187d89.toInt(),8);withIcon("save",white,16)}
-        val del=if(key!=null)button("Delete",false).apply{setTextColor(red);background=rounded(0xffffedf1.toInt(),8)}else null
+        val del=if(key!=null)button("Delete",false).apply{setTextColor(red);background=rounded(if(appearance.dark)0xff46232d.toInt() else 0xffffedf1.toInt(),8)}else null
         if(del!=null)footer.addView(del,LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
         footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         footer.addView(cancel,LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})

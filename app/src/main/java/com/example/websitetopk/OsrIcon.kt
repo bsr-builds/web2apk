@@ -34,6 +34,7 @@ class OsrIcon(private val name:String, color:Int, private val sizePx:Int):Drawab
             }
             "calendar"->{rect(4f,5f,20f,21f);line(4f,10f,20f,10f);line(8f,3f,8f,7f);line(16f,3f,16f,7f)}
             "save"->{path(4f,3f,17f,3f,21f,7f,21f,21f,3f,21f,3f,3f,4f,3f);rect(7f,3f,16f,10f,0.5f);rect(7f,14f,17f,21f,0.5f)}
+            "settings"->{canvas.drawCircle(12f,12f,4f,pen);canvas.drawCircle(12f,12f,8f,pen);for(i in 0..7){val a=i*Math.PI/4;line((12+8*kotlin.math.cos(a)).toFloat(),(12+8*kotlin.math.sin(a)).toFloat(),(12+11*kotlin.math.cos(a)).toFloat(),(12+11*kotlin.math.sin(a)).toFloat())}}
             "menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
             "orders"->{rect(5f,3f,19f,21f);for(y in listOf(8f,12f,16f)){line(8f,y,10f,y);line(12f,y,16f,y)}}
             "gift"->{rect(3f,9f,21f,13f,1f);rect(5f,13f,19f,21f);line(12f,9f,12f,21f);canvas.drawOval(6f,3f,12f,9f,pen);canvas.drawOval(12f,3f,18f,9f,pen)}
