@@ -23,3 +23,5 @@ Password input explicitly uses masked transformation by default, with an accessi
 
 ## Version 1.2.4
 Login has native official GitHub release checking, progress, SHA-256 and pinned certificate/package/version verification, and user-confirmed Android installation. Adds only REQUEST_INSTALL_PACKAGES permission and a non-exported read-only APK provider. Add/edit order forms follow the website field order, conditional dates, live profit/loss, file pickers, delivery toggle and memo. All record forms have placeholders, compact golden headers and custom cancel/save/delete controls. Stock Out & Cash Analytics pagination matches Orders; chart View Data renders aligned native tables. Backend and records unchanged; Android permission and installation UI require device testing.
+
+Indian digit grouping (1,23,45,678) is consistent in financial values, unit counts and amount fields; API payloads remain ungrouped.

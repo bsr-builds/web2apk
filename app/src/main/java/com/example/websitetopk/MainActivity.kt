@@ -285,7 +285,7 @@ class MainActivity: Activity() {
     private fun row()=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
     private fun label(field:String)=field.replace("_"," ").replaceFirstChar{it.uppercase()}
     private fun value(obj:JSONObject,key:String)=obj.optString(key,"").let{if(it=="null")"" else it}
-    private fun money(n:Double)=String.format(Locale.US,"₹%,.2f",n)
+    private fun money(n:Double)=IndianNumbers.money(n)
     private fun dateToday()=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date())
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
     override fun onCreate(state:Bundle?){
@@ -701,7 +701,7 @@ class MainActivity: Activity() {
                 r.addView(Space(this),LinearLayout.LayoutParams(0,1,(columns-1)/2f))
             }
             pair.forEachIndexed{i,m->
-                val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else m.optString("value")
+                val kind=m.optString("kind");val value=if(kind=="money")money(m.optDouble("value",0.0)) else IndianNumbers.units(m.optString("value"))
                 val card=row().apply{background=panelBg(9);minimumHeight=dp(76);setPadding(dp(8),dp(9),dp(8),dp(9))}
                 val badge=ImageView(this).apply{
                     setImageDrawable(icon(metricIcon(m),gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
@@ -814,7 +814,7 @@ class MainActivity: Activity() {
         val hd=row().apply{setBackgroundColor(Color.rgb(241,245,249))};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp(40)))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
         for(r in data.subList(start,end)){
-            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
+            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
@@ -853,7 +853,7 @@ class MainActivity: Activity() {
         page=page.coerceIn(0,maxOf(0,(filtered.size-1)/pageSize))
         val first=page*pageSize;val last=minOf(first+pageSize,filtered.size)
         val offset=tableScroll.scrollX;table.removeAllViews()
-        summary.text=filtered.size.toString()
+        summary.text=IndianNumbers.units(filtered.size.toString())
         val heading=row().apply{setBackgroundColor(Color.rgb(241,245,249))}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp(40)))}
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(40)));table.addView(heading)
@@ -865,6 +865,7 @@ class MainActivity: Activity() {
                 if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
                 if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
                 if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
+                else if(c.k in setOf("deposit_count","payment_count"))v=IndianNumbers.units(v)
                 if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
                 val color=when{fileCol->accent;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
@@ -1041,7 +1042,32 @@ class MainActivity: Activity() {
                 if(field=="memo"){minLines=3;gravity=Gravity.TOP or Gravity.START}
                 setText(if(v.isNotBlank()&&v!="-")v else if(key==null&&order&&field in moneyFields)"0" else if(key==null&&order&&field=="to_supply")"-" else "")
             }
-            edits[field]=edit;readers[field]={edit.text.toString()}
+            edits[field]=edit
+            if(field in moneyFields){
+                // Accept visual grouping commas while preserving raw numeric API payloads.
+                edit.keyListener=android.text.method.DigitsKeyListener.getInstance("0123456789.,")
+                edit.setRawInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+                var formatting=false
+                fun groupInput(){
+                    if(formatting)return
+                    val old=edit.text.toString();val pos=edit.selectionStart.coerceIn(0,old.length)
+                    val logical=old.take(pos).count{it!=','}
+                    val raw=IndianNumbers.raw(old)
+                    if(raw.count{it=='.'}>1)return
+                    val formatted=IndianNumbers.group(raw)
+                    if(formatted!=old){
+                        formatting=true;edit.setText(formatted);var cursor=0;var seen=0
+                        while(cursor<formatted.length&&seen<logical){if(formatted[cursor]!=',')seen++;cursor++}
+                        edit.setSelection(cursor.coerceIn(0,formatted.length));formatting=false
+                    }
+                }
+                edit.addTextChangedListener(object:TextWatcher{
+                    override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                    override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+                    override fun afterTextChanged(e:Editable?){groupInput()}
+                });groupInput()
+            }
+            readers[field]={if(field in moneyFields)IndianNumbers.raw(edit.text.toString())else edit.text.toString()}
             if(field in moneyFields){
                 val currency=row().apply{background=fieldBackground()}
                 currency.addView(txt("₹",15f,muted,true).apply{setPadding(dp(12),0,0,0)})
@@ -1049,7 +1075,7 @@ class MainActivity: Activity() {
             }else parent.addView(edit,LinearLayout.LayoutParams(-1,-2))
         }
         if(order){
-            fun numeric(f:String)=edits[f]?.text?.toString()?.trim()?.toDoubleOrNull()?.takeIf{it.isFinite()}?:0.0
+            fun numeric(f:String)=edits[f]?.text?.toString()?.let{IndianNumbers.raw(it)}?.trim()?.toDoubleOrNull()?.takeIf{it.isFinite()}?:0.0
             fun conditional(f:String,on:Boolean){fieldBoxes[f]?.visibility=if(on)View.VISIBLE else View.GONE;if(on&&dateValues[f].isNullOrBlank())setDate(f,dateToday())}
             fun refresh(){
                 val sell=numeric("sell");val tpc=numeric("tpc").coerceAtLeast(0.0)
@@ -1084,6 +1110,8 @@ class MainActivity: Activity() {
         fun busy(on:Boolean){save.isEnabled=!on;cancel.isEnabled=!on;close.isEnabled=!on;del?.isEnabled=!on;dialog.setCancelable(!on)}
         save.setOnClickListener{
             val values=readers.mapValues{it.value().trim()}
+            val invalidAmount=moneyFields.firstOrNull{!values[it].isNullOrBlank()&&values[it]?.toDoubleOrNull()?.isFinite()!=true}
+            if(invalidAmount!=null){toast("Enter a valid "+title(invalidAmount)+".");return@setOnClickListener}
             val absent=required.firstOrNull{values[it].isNullOrBlank()}
             if(absent!=null){toast(title(absent)+" is required.");fieldBoxes[absent]?.let{scroll.smoothScrollTo(0,it.top)};edits[absent]?.requestFocus();return@setOnClickListener}
             if(order){
