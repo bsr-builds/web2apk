@@ -181,8 +181,6 @@ class MainActivity: Activity() {
     private val green get()=if(appearance.dark)0xff86efac.toInt() else 0xff16a34a.toInt()
     private val amber get()=if(appearance.dark)0xfffbbf24.toInt() else 0xffd97706.toInt()
     private val red get()=if(appearance.dark)0xfffda4af.toInt() else 0xffe11d48.toInt()
-    private var loginEmailInput:EditText?=null
-    private var loginPasswordInput:EditText?=null
     private lateinit var content:LinearLayout
     private lateinit var grid:LinearLayout
     private lateinit var chartsBox:LinearLayout
@@ -290,7 +288,7 @@ class MainActivity: Activity() {
         middle.addView(txt(groupTitle(),20f,ink,true))
         middle.addView(txt("Manage your OSR records",12f,muted))
         top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
-        top.addView(button("",false).apply{withIcon("settings",gold,20);setPadding(dp(12),0,dp(12),0);gravity=Gravity.CENTER;contentDescription="Settings";setOnClickListener{showSettings()}},LinearLayout.LayoutParams(dp(44),dp(44)))
+        top.addView(centered("OSR",12f,gold,true).apply{background=rounded(goldBg,22)},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -418,13 +416,13 @@ class MainActivity: Activity() {
                 downloadingUpdate=false
                 result.onSuccess{
                     updateStatus="Verified. Ready to install."
-                    if(updateButton?.isAttachedToWindow==true)runCatching{if(!updater.install(this)){updateStatus="Allow Install unknown apps, then tap Install again."}}.onFailure{updateStatus="Could not open Android installer. Tap to retry."}
+                    if(updateButton?.isShown==true)runCatching{if(!updater.install(this)){updateStatus="Allow Install unknown apps, then tap Install again."}}.onFailure{updateStatus="Could not open Android installer. Tap to retry."}
                 }.onFailure{updateStatus=it.message?.take(110)?:"Update failed. Tap to retry."}
                 renderUpdateControls()
             }}
         }
     }
-    private fun addUpdateControls(panel:LinearLayout,login:Boolean=false){
+    private fun addUpdateControls(panel:LinearLayout){
         val card=column().apply{background=panelBg(9);setPadding(dp(10),dp(10),dp(10),dp(10))}
         updateText=txt("",12f,muted).apply{gravity=Gravity.CENTER};card.addView(updateText)
         space(card,6)
@@ -432,12 +430,10 @@ class MainActivity: Activity() {
         card.addView(updateButton,LinearLayout.LayoutParams(-1,dp(44)))
         updateProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progressTintList=android.content.res.ColorStateList.valueOf(accent);visibility=View.GONE}
         card.addView(updateProgress,LinearLayout.LayoutParams(-1,dp(5)).apply{topMargin=dp(6)})
-        if(login){space(card,8);card.addView(button("Settings",false).apply{withIcon("settings",gold,16);setOnClickListener{showSettings()}},LinearLayout.LayoutParams(-1,dp(42)))}
         panel.addView(card);renderUpdateControls()
-        if(!updateChecked&&!checkingUpdate)checkUpdate()
     }
-    private fun showLogin(prefillEmail:String="",prefillPassword:String=""){
-        loggedIn=false;ready=false;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
+    private fun showLogin(){
+        loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
@@ -478,8 +474,6 @@ class MainActivity: Activity() {
         space(panel,30)
         val email=loginInput("Email Address","envelope",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
         val password=loginInput("Password","lock",InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        loginEmailInput=email.input;loginPasswordInput=password.input
-        email.input.setText(prefillEmail);password.input.setText(prefillPassword)
         password.input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
         email.input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
         panel.addView(email.box,LinearLayout.LayoutParams(-1,dp(50)));panel.addView(email.feedback);space(panel,20)
@@ -490,7 +484,6 @@ class MainActivity: Activity() {
         panel.addView(sign,LinearLayout.LayoutParams(-1,dp(44)))
         val status=loginText("",12f,red).apply{visibility=View.GONE}
         panel.addView(status)
-        space(panel,12);addUpdateControls(panel,true)
         space(panel,20)
         // Website's blue security information panel, including the full inactivity notice.
         val notice=row().apply{
@@ -535,13 +528,18 @@ class MainActivity: Activity() {
         password.input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit();true}else false}
     }
     private fun showSettings(){
-        if(isDestroyed)return
+        if(isDestroyed||!loggedIn)return
         val previousText=updateText;val previousButton=updateButton;val previousProgress=updateProgress
         val dialog=android.app.Dialog(this)
         val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
         val close=button("×",false).apply{contentDescription="Close settings";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
         val header=sectionHeader("Settings","settings")
         header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
+        val tabs=row().apply{setPadding(dp(12),dp(10),dp(12),0)}
+        val appearanceTab=button("Appearance").apply{withIcon("settings",goldLight,16)}
+        val updatesTab=button("New Updates",false).apply{withIcon("refresh",gold,16)}
+        tabs.addView(appearanceTab,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(8)})
+        tabs.addView(updatesTab,LinearLayout.LayoutParams(0,dp(44),1f));shell.addView(tabs)
         val body=column().apply{setPadding(dp(14),dp(12),dp(14),dp(16))}
         val appearanceCard=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
         appearanceCard.addView(txt("Appearance",17f,ink,true));space(appearanceCard,10)
@@ -574,11 +572,15 @@ class MainActivity: Activity() {
             override fun onItemSelected(p:AdapterView<*>?,v:View?,position:Int,id:Long){refreshPreview()}
         }
         listOf(mode,theme,fontSize,fontStyle).forEach{it.onItemSelectedListener=listener}
-        refreshPreview();body.addView(appearanceCard);space(body,12)
-        body.addView(txt("App Updates",17f,ink,true));space(body,6)
-        addUpdateControls(body)
+        refreshPreview();body.addView(appearanceCard)
+        val updatesCard=column().apply{visibility=View.GONE}
+        updatesCard.addView(txt("New Updates",17f,ink,true));space(updatesCard,6)
+        addUpdateControls(updatesCard)
         val settingsUpdateText=updateText
-        space(body,10);body.addView(txt("Updates are checked against official OSR GitHub releases. Android will ask before installing.",12f,muted))
+        space(updatesCard,8)
+        updatesCard.addView(button("Check again",false).apply{withIcon("refresh",gold,16);setOnClickListener{checkUpdate()}},LinearLayout.LayoutParams(-1,dp(44)))
+        space(updatesCard,10);updatesCard.addView(txt("Updates are checked against official OSR GitHub releases. Android will ask before installing.",12f,muted))
+        body.addView(updatesCard)
         val scroll=ScrollView(this).apply{addView(body)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
@@ -587,14 +589,21 @@ class MainActivity: Activity() {
         footer.addView(button("Cancel",false).apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
         footer.addView(button("Save").apply{withIcon("save",white,15);setOnClickListener{
             val selected=selection();if(selected==appearance){dialog.dismiss();return@setOnClickListener}
-            val oldEmail=if(!loggedIn)loginEmailInput?.text?.toString().orEmpty() else ""
-            val oldPassword=if(!loggedIn)loginPasswordInput?.text?.toString().orEmpty() else ""
-            val query=if(loggedIn&&::search.isInitialized)search.text.toString()else ""
+            val query=if(::search.isInitialized)search.text.toString()else ""
             appearance=selected;selected.save(this@MainActivity);dialog.dismiss();applyAppearanceTheme()
             if(loggedIn){showHome();if(query.isNotBlank()&&::search.isInitialized)search.setText(query)}
-            else showLogin(oldEmail,oldPassword)
             toast("Appearance saved.")
         }},LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
+        fun switchTab(updates:Boolean){
+            appearanceCard.visibility=if(updates)View.GONE else View.VISIBLE
+            updatesCard.visibility=if(updates)View.VISIBLE else View.GONE
+            footer.visibility=if(updates)View.GONE else View.VISIBLE
+            appearanceTab.background=rounded(if(updates)goldBg else accent,6);appearanceTab.setTextColor(if(updates)gold else white);appearanceTab.withIcon("settings",if(updates)gold else goldLight,16)
+            updatesTab.background=rounded(if(updates)accent else goldBg,6);updatesTab.setTextColor(if(updates)white else gold);updatesTab.withIcon("refresh",if(updates)goldLight else gold,16)
+            scroll.scrollTo(0,0)
+            if(updates){renderUpdateControls();if(!updateChecked&&!checkingUpdate)checkUpdate()}
+        }
+        appearanceTab.setOnClickListener{switchTab(false)};updatesTab.setOnClickListener{switchTab(true)}
         dialog.setOnDismissListener{
             if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
         }
@@ -614,10 +623,10 @@ class MainActivity: Activity() {
                 setOnClickListener{closeDrawer();switchSection(sec)}
             },LinearLayout.LayoutParams(-1,dp(46)).apply{bottomMargin=dp(5)})
         }
+        menu.addView(button("Settings",false).apply{withIcon("settings",goldLight);setTextColor(white);background=rounded(0xff1e293b.toInt(),7);setOnClickListener{closeDrawer();showSettings()}},LinearLayout.LayoutParams(-1,dp(44)).apply{bottomMargin=dp(6)})
         space(menu,24);val acct=column().apply{background=rounded(Color.rgb(22,36,58),10);setPadding(dp(12),dp(14),dp(12),dp(14))}
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
-        menu.addView(button("Settings",false).apply{withIcon("settings",goldLight);setTextColor(white);background=rounded(0xff1e293b.toInt(),7);setOnClickListener{closeDrawer();showSettings()}},LinearLayout.LayoutParams(-1,dp(44)).apply{bottomMargin=dp(6)})
         menu.addView(button("Logout",false).apply{withIcon("logout",goldLight);setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
             closeDrawer();loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
         }},LinearLayout.LayoutParams(-1,dp(46)))
@@ -647,7 +656,7 @@ class MainActivity: Activity() {
         background=fieldBackground();setPopupBackgroundDrawable(rounded(surface,8));setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
-        ready=false;closeDrawer();updateText=null;updateButton=null;updateProgress=null;loginEmailInput=null;loginPasswordInput=null;setRoot()
+        ready=false;closeDrawer();updateText=null;updateButton=null;updateProgress=null;setRoot()
         val wide=resources.configuration.screenWidthDp>=820
         val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         root.addView(shell,LinearLayout.LayoutParams(-1,-1))

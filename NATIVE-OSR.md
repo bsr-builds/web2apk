@@ -28,3 +28,6 @@ Indian digit grouping (1,23,45,678) is consistent in financial values, unit coun
 
 ## Version 1.2.5
 Persistent device-only Settings: Light and Dark modes, eight colour palettes, four font sizes, four font styles, preview/reset/save, and App Updates on login and settings. Native dashboard, forms, tables, charts, toolbars and login use mode-aware surfaces and matching series colors. Existing authentication and server data are unchanged.
+
+## Version 1.2.6
+Settings entry is available only in the signed-in sidebar, with distinct Appearance and New Updates tabs. Login has neither a Settings entry nor an update checker. Update checking occurs in the signed-in New Updates tab only. The New Updates tab provides installed version, update status, check-again and verified APK download/install. Backend unchanged.
