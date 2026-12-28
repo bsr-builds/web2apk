@@ -1091,7 +1091,43 @@ class MainActivity: Activity() {
         activeAttachmentPreview=OsrAttachmentPreview(this,accent,uiFont()).also{it.show(name,local,link)}
     }
     private fun attachmentName(a:JSONObject,fallback:String):String=
-        a.optString("filename").ifBlank{a.optString("name")}.ifBlank{a.optString("path").substringAfterLast('/')}.ifBlank{fallback}.take(160)
+        OsrAttachmentNames.stored(a.optString("filename").ifBlank{a.optString("path").substringAfterLast('/')}.ifBlank{a.optString("name")}.ifBlank{fallback})
+    private var fileLookupBusy=false
+    // Dashboard responses may use generic names ("pdfs 1"); use the actual saved attachment
+    // metadata from the authorized record, rather than fabricating a filename.
+    private fun openRecordAttachments(section:Section,record:JSONObject,summary:JSONArray?){
+        if(section.key !in setOf("orders","bill_payments")){openLinks(summary);return}
+        if(fileLookupBusy||!loggedIn)return
+        val key=value(record,section.id)
+        if(key.isBlank()){openLinks(summary);return}
+        val generation=requestGeneration
+        fileLookupBusy=true
+        val wait=AlertDialog.Builder(this).setMessage("Loading uploaded files…").setCancelable(false).create()
+        wait.show()
+        executor.execute{
+            val result=runCatching{api.detail(section,key)}
+            runOnUiThread{
+                fileLookupBusy=false;wait.dismiss()
+                if(!isDestroyed&&loggedIn&&generation==requestGeneration){
+                    result.onSuccess{detail->
+                        val files=JSONArray()
+                        val keys=if(section.key=="orders")listOf("screenshots","pdfs")else listOf("screenshots")
+                        for(field in keys){
+                            val arr=detail.optJSONArray(field)?:continue
+                            for(i in 0 until arr.length()){
+                                val item=arr.opt(i)
+                                if(item is JSONObject)files.put(item)
+                                else if(item is String)files.put(JSONObject().put("link",item))
+                            }
+                        }
+                        openLinks(files)
+                    }.onFailure{e->
+                        if(e is SessionExpired)fail(e) else {toast("File names unavailable. Showing available links.");openLinks(summary)}
+                    }
+                }
+            }
+        }
+    }
     private fun openLinks(arr:JSONArray?){
         val items=jsonRows(arr).filter{OsrAttachmentPreview.isDriveLink(it.optString("link"))}
         if(items.isEmpty()){toast("No supported uploaded files.");return}
@@ -1099,7 +1135,7 @@ class MainActivity: Activity() {
         val dialog=AlertDialog.Builder(this).setTitle("Uploaded files").setView(ScrollView(this).apply{addView(list)}).setNegativeButton("Close",null).create()
         items.forEachIndexed{i,a->
             val name=attachmentName(a,"File "+(i+1));val line=row().apply{setPadding(0,dp(4),0,dp(4))}
-            line.addView(txt(name,13f,ink).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+            line.addView(txt(name,13f,ink).apply{maxLines=5},LinearLayout.LayoutParams(0,-2,1f))
             line.addView(button("View",false).apply{setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"))}},LinearLayout.LayoutParams(dp(76),dp(40)))
             list.addView(line)
         }
@@ -1139,7 +1175,7 @@ class MainActivity: Activity() {
                 if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
                 val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
-                if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openLinks(arr)}}
+                if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
                 tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
@@ -1149,7 +1185,7 @@ class MainActivity: Activity() {
                 val attached=obj.optJSONArray(if(active.key=="orders")"files" else if(active.key=="bill_payments")"screenshots" else "statement")
                 actions.addView(button("View",false).apply{
                     contentDescription="View uploaded files";isEnabled=attached!=null&&attached.length()>0
-                    setOnClickListener{openLinks(attached)}
+                    setOnClickListener{openRecordAttachments(active,obj,attached)}
                 },LinearLayout.LayoutParams(dp(82),dp(42)))
             }
             tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(48)))
@@ -1215,13 +1251,23 @@ class MainActivity: Activity() {
             parent.addView(txt(title(field)+(if(field in required)" *" else ""),13f,muted,true).apply{setPadding(0,dp(7),0,dp(5))})
         }
         fun displayDate(iso:String):String=if(iso.isBlank())"dd MMM yyyy" else displayDateText(iso)
-        fun setDate(field:String,value:String){dateValues[field]=value;dateViews[field]?.apply{text=displayDate(value);setTextColor(if(value.isBlank())muted else ink)}}
+        val refreshAttachmentNames=mutableListOf<()->Unit>()
+        fun setDate(field:String,value:String){dateValues[field]=value;dateViews[field]?.apply{text=displayDate(value);setTextColor(if(value.isBlank())muted else ink)};refreshAttachmentNames.forEach{it()}}
         fun readDate(field:String):String{
             val raw=record.opt(field)
             if(raw is JSONArray){
                 return (0 until raw.length()).map{raw.optString(it)}.filter{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))}.maxOrNull().orEmpty()
             }
             return value(record,field).takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))}.orEmpty()
+        }
+        fun plannedName(uri:Uri):String{
+            val original=OsrAttachmentPreview.displayName(this,uri)
+            fun field(key:String)=readers[key]?.invoke().orEmpty()
+            return if(order)OsrAttachmentNames.order(original,field("order_date"),field("order_number"),field("platform"),field("payment_mode"))
+            else if(section.key=="bill_payments"){
+                val card=cards.firstOrNull{value(it,"id")==field("card_id")}
+                if(card==null)original else OsrAttachmentNames.payment(original,field("payment_date"),value(card,"holder_name"),value(card,"bank_name"),value(card,"card_number").takeLast(4))
+            }else original
         }
         fun addAttachment(name:String){
             val parent=column().apply{setPadding(0,dp(5),0,dp(5))}
@@ -1230,15 +1276,17 @@ class MainActivity: Activity() {
             val picker=row().apply{background=fieldBackground();setPadding(dp(4),dp(3),dp(6),dp(3))}
             val selected=txt("No file chosen",12f,muted).apply{setPadding(dp(8),0,0,0)}
             val selectedRows=column()
+            val selectedNames=mutableListOf<Pair<Uri,TextView>>()
+            refreshAttachmentNames.add{selectedNames.forEach{(uri,label)->label.text=plannedName(uri)}}
             fun updateSelected(uris:List<Uri>){
-                selectedRows.removeAllViews();selected.text=if(uris.isEmpty())"No file chosen" else uris.size.toString()+" file(s) selected"
+                selectedRows.removeAllViews();selectedNames.clear();selected.text=if(uris.isEmpty())"No file chosen" else uris.size.toString()+" file(s) selected"
                 uris.forEachIndexed{index,uri->
-                    val filename=OsrAttachmentPreview.displayName(this@MainActivity,uri)
+                    val filename=plannedName(uri)
                     val line=row().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
                     if(name!="pdfs"&&index<12){
                         val thumb=ImageView(this@MainActivity).apply{scaleType=ImageView.ScaleType.CENTER_CROP;setBackgroundColor(border);contentDescription="Preview "+filename}
                         line.addView(thumb,LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(8)})
-                        thumb.setOnClickListener{previewAttachment(filename,local=uri)}
+                        thumb.setOnClickListener{previewAttachment(plannedName(uri),local=uri)}
                         thumbnailExecutor.execute{
                             val bitmap=runCatching{
                                 val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
@@ -1251,8 +1299,10 @@ class MainActivity: Activity() {
                             runOnUiThread{if(!isDestroyed&&thumb.isAttachedToWindow&&bitmap!=null)thumb.setImageBitmap(bitmap)else bitmap?.recycle()}
                         }
                     }
-                    line.addView(txt(filename,12f,ink).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
-                    line.addView(button("Preview",false).apply{setOnClickListener{previewAttachment(filename,local=uri)}},LinearLayout.LayoutParams(dp(84),dp(40)))
+                    val filenameLabel=txt(filename,12f,ink).apply{maxLines=5}
+                    selectedNames.add(uri to filenameLabel)
+                    line.addView(filenameLabel,LinearLayout.LayoutParams(0,-2,1f))
+                    line.addView(button("Preview",false).apply{setOnClickListener{previewAttachment(plannedName(uri),local=uri)}},LinearLayout.LayoutParams(dp(84),dp(40)))
                     line.addView(button("×",false).apply{
                         contentDescription="Remove selected file";setTextColor(red)
                         setOnClickListener{val remaining=files[name].orEmpty().filterIndexed{i,_->i!=index};files[name]=remaining;updateSelected(remaining)}
@@ -1278,7 +1328,7 @@ class MainActivity: Activity() {
                     if(OsrAttachmentPreview.isDriveLink(link)){
                         val filename=attachmentName(a,if(name=="pdfs")"PDF "+(i+1) else "Screenshot "+(i+1))
                         val line=row().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
-                        line.addView(txt(filename,12f,ink).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+                        line.addView(txt(filename,12f,ink).apply{maxLines=5},LinearLayout.LayoutParams(0,-2,1f))
                         line.addView(button("View",false).apply{setOnClickListener{previewAttachment(filename,link=link)}},LinearLayout.LayoutParams(dp(76),dp(40)))
                         parent.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(4)})
                     }
@@ -1409,6 +1459,13 @@ class MainActivity: Activity() {
             })
             refresh()
         }
+        for(field in listOf("platform","order_number","payment_mode")){
+            edits[field]?.addTextChangedListener(object:TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refreshAttachmentNames.forEach{it()}}
+                override fun afterTextChanged(e:Editable?){}
+            })
+        }
         val dialog=android.app.Dialog(this)
         val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
         val objectName=when(section.key){"orders"->"Order";"gift_cards"->"Gift Card";"bank_accounts"->"Bank Account";"cash_deposits"->"Cash Deposit";"debit_cards"->"Debit Card";"credit_cards"->"Credit Card";else->"Bill Payment"}
@@ -1483,6 +1540,7 @@ class MainActivity: Activity() {
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==OsrAttachmentPreview.DOWNLOAD_REQUEST){activeAttachmentPreview?.onLegacyDownloadResult(if(resultCode==RESULT_OK)data?.data else null);return}
         if(requestCode==OsrUpdate.PERMISSION_REQUEST){
             waitingInstallPermission=false
             if(updater.canInstall()&&updateRelease!=null&&loggedIn&&updateButton?.isShown==true){
