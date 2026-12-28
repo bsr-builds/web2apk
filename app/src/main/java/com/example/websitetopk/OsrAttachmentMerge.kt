@@ -8,14 +8,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import java.io.File
-import java.io.FilterOutputStream
-import java.io.OutputStream
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.floor
@@ -29,7 +27,7 @@ internal object OsrAttachmentMerge {
     private const val MAX_DECODE_PIXELS=8_000_000L
     private const val MAX_IMAGE_EDGE=16000
     private const val MAX_PDF_PAGES=30
-    const val PDF_PAGES_PER_SHEET=2
+    const val PDF_PAGES_PER_SHEET=3
     private val mimeExtensions=mapOf("application/pdf" to "pdf","image/jpeg" to "jpg","image/png" to "png","image/gif" to "gif")
     data class UploadInfo(val name:String,val mime:String)
     private fun root(context:Context)=File(context.cacheDir,"osr-attachment-merges")
@@ -152,65 +150,56 @@ internal object OsrAttachmentMerge {
         try{return PdfRenderer(fd)}catch(t:Throwable){fd.close();throw t}
     }
     private data class PdfPage(val file:File,val index:Int,val width:Int,val height:Int)
-    private class BoundedOutput(out:OutputStream):FilterOutputStream(out){
-        private var count=0L
-        private fun check(n:Int){interrupted();count+=n;require(count<=MAX_BYTES){"Merged PDF exceeds 25 MB. Merge fewer pages."}}
-        override fun write(b:Int){check(1);out.write(b)}
-        override fun write(b:ByteArray,off:Int,len:Int){check(len);out.write(b,off,len)}
+    private fun renderJpeg(source:PdfPage,spot:AttachmentLayout.Placement,budget:Int,pixelBudget:Double):JpegPdfWriter.Image{
+        var scale=minOf(2.0,sqrt(pixelBudget/spot.width/spot.height),2000.0/maxOf(spot.width,spot.height))
+        repeat(8){
+            interrupted()
+            val width=floor(spot.width*scale).toInt().coerceAtLeast(1)
+            val height=floor(spot.height*scale).toInt().coerceAtLeast(1)
+            val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+            try{
+                bitmap.eraseColor(Color.WHITE)
+                openPdf(source.file).use{pdf->pdf.openPage(source.index).use{src->
+                    val uniform=minOf(width.toFloat()/src.width,height.toFloat()/src.height)
+                    val transform=Matrix().apply{setScale(uniform,uniform);postTranslate((width-src.width*uniform)/2f,(height-src.height*uniform)/2f)}
+                    src.render(bitmap,null,transform,PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                }}
+                for(quality in listOf(94,86,76,65)){
+                    interrupted()
+                    val bytes=ByteArrayOutputStream()
+                    require(bitmap.compress(Bitmap.CompressFormat.JPEG,quality,bytes)){"Cannot encode merged PDF page."}
+                    if(bytes.size()<=budget)return JpegPdfWriter.Image(width,height,bytes.toByteArray())
+                }
+            }finally{bitmap.recycle()}
+            scale*=0.75
+        }
+        error("PDF page is too large to merge within 25 MB.")
     }
     private fun mergePdfs(inputs:List<File>,output:File,direction:AttachmentLayout.Direction){
-        // Native PdfRenderer does not edit vector streams. Render each page individually
-        // at a bounded screen-independent resolution; do not allocate a combined bitmap.
+        // Stream compressed images into a single PDF rather than retaining rasterized
+        // page canvases until writeTo(). This bounds output size and peak memory.
         val pages=mutableListOf<PdfPage>()
-        inputs.forEach{file->
+        inputs.forEachIndexed{index,file->
             interrupted()
             try{openPdf(file).use{pdf->
-                require(pdf.pageCount>0){"PDF has no pages."}
-                require(pages.size+pdf.pageCount<=MAX_PDF_PAGES){"Merge up to 30 PDF pages at a time."}
+                require(pdf.pageCount>0){"PDF ${index+1} has no pages."}
+                require(pages.size+pdf.pageCount<=MAX_PDF_PAGES){"Selected PDFs contain more than 30 pages in total."}
                 for(i in 0 until pdf.pageCount){interrupted();pdf.openPage(i).use{page->pages.add(PdfPage(file,i,page.width,page.height))}}
-            }}catch(e:SecurityException){throw IllegalArgumentException("Password-protected PDF cannot be merged.",e)}
+            }}catch(e:SecurityException){throw IllegalArgumentException("PDF ${index+1} is password protected.",e)}
+            catch(e:java.io.IOException){throw IllegalArgumentException("Cannot open PDF ${index+1}. Check that the file is complete.",e)}
         }
-        val doc=PdfDocument()
-        try{
-            val paint=Paint(Paint.FILTER_BITMAP_FLAG)
-            val groups=pages.chunked(PDF_PAGES_PER_SHEET)
-            val sizes=groups.map{group->group.map{AttachmentLayout.Size(it.width,it.height)}}
-            val layouts=if(direction==AttachmentLayout.Direction.VERTICAL) AttachmentLayout.verticalSheets(sizes,2400,4_000_000L)
-                else sizes.map{AttachmentLayout.plan(it,direction,2400,4_000_000L)}
-            groups.forEachIndexed{index,group->
-                interrupted()
-                val layout=layouts[index]
-                val page=doc.startPage(PdfDocument.PageInfo.Builder(layout.width,layout.height,index+1).create())
-                val sheetBitmaps=mutableListOf<Bitmap>()
-                try{
-                    page.canvas.drawColor(Color.WHITE)
-                    group.zip(layout.placements).forEach{(source,spot)->
-                        interrupted()
-                        // Approximately 144 DPI when dimensions are not reduced,
-                        // constrained per source to 3 MP for older Android devices.
-                        val pixelBudget=minOf(3_000_000.0,30_000_000.0/pages.size)
-                        val scale=minOf(2.0,sqrt(pixelBudget/spot.width/spot.height),2000.0/maxOf(spot.width,spot.height))
-                        val width=floor(spot.width*scale).toInt().coerceAtLeast(1)
-                        val height=floor(spot.height*scale).toInt().coerceAtLeast(1)
-                        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
-                        sheetBitmaps.add(bitmap)
-                        run{
-                            bitmap.eraseColor(Color.WHITE)
-                            openPdf(source.file).use{pdf->pdf.openPage(source.index).use{src->
-                                val uniform=minOf(width.toFloat()/src.width,height.toFloat()/src.height)
-                                val transform=Matrix().apply{setScale(uniform,uniform);postTranslate((width-src.width*uniform)/2f,(height-src.height*uniform)/2f)}
-                                src.render(bitmap,null,transform,PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                            }}
-                            val fit=minOf(spot.width.toFloat()/bitmap.width,spot.height.toFloat()/bitmap.height)
-                            val w=bitmap.width*fit;val h=bitmap.height*fit
-                            val left=spot.left+(spot.width-w)/2f;val top=spot.top+(spot.height-h)/2f
-                            page.canvas.drawBitmap(bitmap,null,android.graphics.RectF(left,top,left+w,top+h),paint)
-                        }
-                    }
-                }finally{try{doc.finishPage(page)}finally{sheetBitmaps.forEach{it.recycle()}}}
+        val groups=pages.chunked(PDF_PAGES_PER_SHEET)
+        val sizes=groups.map{group->group.map{AttachmentLayout.Size(it.width,it.height)}}
+        val layouts=if(direction==AttachmentLayout.Direction.VERTICAL) AttachmentLayout.verticalSheets(sizes,2400,4_000_000L)
+            else sizes.map{AttachmentLayout.plan(it,direction,2400,4_000_000L)}
+        val byteBudget=((MAX_BYTES-256*1024)/pages.size).toInt()
+        output.outputStream().buffered().use{out->
+            JpegPdfWriter(out,layouts,MAX_BYTES).write{sheet,slot,spot->
+                renderJpeg(groups[sheet][slot],spot,byteBudget,minOf(3_000_000.0,30_000_000.0/pages.size))
             }
-            output.outputStream().use{raw->BoundedOutput(raw).use{doc.writeTo(it)}}
-        }finally{doc.close()}
+        }
+        // Never replace selected originals with a malformed or incomplete result.
+        openPdf(output).use{pdf->require(pdf.pageCount==groups.size){"Merged PDF could not be verified."}}
     }
     fun merge(context:Context,field:String,uris:List<Uri>,direction:AttachmentLayout.Direction):Uri{
         require(uris.size in 2..MAX_FILES){"Choose at least 2 files to merge."}
