@@ -923,11 +923,10 @@ class MainActivity: Activity() {
         progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
         table=column();tableScroll=HorizontalScrollView(this).apply{isFillViewport=true;isHorizontalScrollBarEnabled=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
         box.addView(tableScroll)
-        val pager=row().apply{setPadding(dp(10),dp(10),dp(10),dp(10))}
-        pages=txt("",12f,muted);pager.addView(pages,LinearLayout.LayoutParams(0,-2,1f))
-        prev=button("‹",false).apply{setOnClickListener{page--;display()}}
-        next=button("›",false).apply{setOnClickListener{page++;display()}}
-        pager.addView(prev,LinearLayout.LayoutParams(dp(42),dp(38)));pager.addView(next,LinearLayout.LayoutParams(dp(42),dp(38)).apply{leftMargin=dp(6)});box.addView(pager)
+        pages=txt("",12f,muted)
+        prev=button("‹",false).apply{contentDescription="Previous page";setOnClickListener{page--;display()}}
+        next=button("›",false).apply{contentDescription="Next page";setOnClickListener{page++;display()}}
+        addPagination(box,pages,prev,next,10)
         space(content,12);analyticsBox=column();content.addView(analyticsBox)
         chartsBox=column();content.addView(chartsBox);alertsBox=column();content.addView(alertsBox)
         space(content,14);content.addView(centered("© "+today.get(Calendar.YEAR)+" OSR · Order Management System",11f,muted))
@@ -1038,17 +1037,24 @@ class MainActivity: Activity() {
             alertsBox.addView(box);space(alertsBox,10)
         }
     }
+    /** One spacing rule for record tables, analytics tables and every graph pager. */
+    private fun addPagination(parent:LinearLayout,count:TextView,previous:Button,next:Button,horizontalInset:Int=0){
+        val pager=row().apply{setPadding(dp(horizontalInset),dp(12),dp(horizontalInset),dp(12))}
+        count.maxLines=2;count.ellipsize=android.text.TextUtils.TruncateAt.END
+        pager.addView(count,LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(12)})
+        listOf(previous,next).forEachIndexed{i,b->
+            b.textSize=controlSize(20f);b.gravity=Gravity.CENTER;b.minimumWidth=dp(48);b.minimumHeight=dp(48)
+            pager.addView(b,LinearLayout.LayoutParams(dp(48),dp(48)).apply{if(i>0)marginStart=dp(12)})
+        }
+        parent.addView(pager,LinearLayout.LayoutParams(-1,-2))
+    }
     private fun pagedData(parent:LinearLayout,total:Int,render:(LinearLayout,Int,Int)->Unit){
         val content=column();parent.addView(content)
         var current=0
-        val pager=row().apply{setPadding(0,dp(6),0,0)}
         val count=txt("",12f,muted)
         val prev=button("‹",false).apply{contentDescription="Previous 5 entries"}
         val next=button("›",false).apply{contentDescription="Next 5 entries"}
-        pager.addView(count,LinearLayout.LayoutParams(0,-2,1f))
-        pager.addView(prev,LinearLayout.LayoutParams(dp(42),dp(36)))
-        pager.addView(next,LinearLayout.LayoutParams(dp(42),dp(36)).apply{leftMargin=dp(6)})
-        if(total>5)parent.addView(pager)
+        if(total>5)addPagination(parent,count,prev,next)
         fun draw(){
             val first=current*5;val end=minOf(first+5,total);content.removeAllViews();render(content,first,end)
             count.text=if(total==0)"0 entries" else "${first+1}–$end of "+IndianNumbers.units(total.toString())
@@ -1086,7 +1092,7 @@ class MainActivity: Activity() {
                     }
                 }
             }
-            if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View data",false).apply{setOnClickListener{
+            if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View Data",false).apply{setOnClickListener{
                 val cards=series.map{it.optString("label")}.toSet()
                 val fy=periodYear().toString()
                 val breakdown=if(periodType.isBlank())null else jsonRows(data.optJSONArray("transactions")).filter{tx->
@@ -1096,7 +1102,7 @@ class MainActivity: Activity() {
                     }
                 }
                 showChartData(data.optString("title"),labels,series,breakdown)
-            }})
+            }},LinearLayout.LayoutParams(-1,dp(48)).apply{topMargin=dp(12);bottomMargin=dp(4)})
         }
         if(data.optString("type")=="cashback"){
             val periods=data.optJSONObject("periods")?:JSONObject()
@@ -1188,7 +1194,11 @@ class MainActivity: Activity() {
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
-        body.addView(scroll);val pager=row();pager.addView(txt(if(filtered.isEmpty())"0 entries" else "${start+1}–$end of ${filtered.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{contentDescription="Previous page";isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)));pager.addView(button("›",false).apply{contentDescription="Next page";isEnabled=end<filtered.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)).apply{leftMargin=dp(6)});body.addView(pager)
+        body.addView(scroll)
+        val count=txt(if(filtered.isEmpty())"0 entries" else "${start+1}–$end of ${filtered.size}",12f,muted)
+        val previous=button("‹",false).apply{contentDescription="Previous page";isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}}
+        val nextPage=button("›",false).apply{contentDescription="Next page";isEnabled=end<filtered.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}}
+        addPagination(body,count,previous,nextPage)
         analyticsBox.addView(box);space(analyticsBox,12)
     }
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
