@@ -312,6 +312,15 @@ class MainActivity: Activity() {
         middle.addView(txt(groupTitle(),20f,ink,true))
         middle.addView(txt("Manage your OSR records",12f,muted))
         top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
+        top.addView(button("",false).apply{
+            withIcon(if(appearance.dark)"sun" else "moon",gold,20);setPadding(dp(11),0,dp(11),0);gravity=Gravity.CENTER
+            contentDescription=if(appearance.dark)"Switch to light mode" else "Switch to dark mode"
+            setOnClickListener{
+                val query=if(::search.isInitialized)search.text.toString() else ""
+                appearance=appearance.copy(dark=!appearance.dark);appearance.save(this@MainActivity);applyAppearanceTheme()
+                showHome();if(query.isNotBlank()&&::search.isInitialized)search.setText(query)
+            }
+        },LinearLayout.LayoutParams(dp(42),dp(44)).apply{rightMargin=dp(6)})
         top.addView(button("",false).apply{withIcon("settings",gold,20);setPadding(dp(12),0,dp(12),0);gravity=Gravity.CENTER;contentDescription="Settings";setOnClickListener{showSettings()}},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
@@ -736,16 +745,15 @@ class MainActivity: Activity() {
             appearanceCard.addView(choice.picker,LinearLayout.LayoutParams(-1,dp(48)));space(appearanceCard,10)
             return choice
         }
-        val mode=option("Display mode",listOf("Light mode","Dark mode"),if(appearance.dark)1 else 0)
         val theme=option("Colour theme",OsrAppearance.themes.map{it.name},appearance.theme)
         val fontSize=option("Font size",OsrAppearance.sizes,appearance.size)
         val fontStyle=option("Font style",OsrAppearance.styles,appearance.style)
-        fun selection()=OsrAppearance(mode.selected==1,theme.selected,fontSize.selected,fontStyle.selected)
+        fun selection()=appearance.copy(theme=theme.selected,size=fontSize.selected,style=fontStyle.selected)
         body.addView(appearanceCard)
         val scroll=ScrollView(this).apply{addView(body)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
-        footer.addView(button("Reset",false).apply{setOnClickListener{mode.setSelection(0);theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0)}},LinearLayout.LayoutParams(-2,dp(44)))
+        footer.addView(button("Reset",false).apply{setOnClickListener{theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0)}},LinearLayout.LayoutParams(-2,dp(44)))
         footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         footer.addView(button("Cancel",false).apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
         footer.addView(button("Save").apply{withIcon("save",white,15);setOnClickListener{
@@ -891,7 +899,7 @@ class MainActivity: Activity() {
         summary=txt("",12f,white,true);box.addView(sectionHeader(sectionTitle(),sectionIcon(),summary),LinearLayout.LayoutParams(-1,-2))
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
         search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=controlSize(12f);typeface=uiFont();setTextColor(ink);setHintTextColor(muted);includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
-        val sizes=spinner(listOf("10","25","50"),0)
+        val sizes=spinner(listOf("10","25","50"),listOf(10,25,50).indexOf(pageSize).coerceAtLeast(0))
         controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f))
         tableFilterButton=button(filterTitle(active.key),false).apply{
             withIcon("filter",gold,15);setPadding(dp(6),0,dp(6),0)
@@ -909,7 +917,7 @@ class MainActivity: Activity() {
         }
         if(filters.isNotEmpty()){
             val r=row().apply{setPadding(dp(10),0,dp(10),dp(8))}
-            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=controlSize(11f);setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else gold);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
+            for((title,key) in filters)r.addView(button(title,key==statusFilter).apply{textSize=controlSize(11f);setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else gold);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
             box.addView(r)
         }
         progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
