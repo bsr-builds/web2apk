@@ -14,6 +14,19 @@ internal object OsrReminderRules {
         val f=format();val start=requireNotNull(f.parse(today(now))).time;val end=requireNotNull(f.parse(date)).time
         ((end-start)/86_400_000L).toInt()
     }.getOrNull()
+    fun emiDeadline(orderDate:String):String?=runCatching{
+        require(orderDate.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")))
+        val f=format()
+        val date=requireNotNull(f.parse(orderDate))
+        val calendar=Calendar.getInstance(zone).apply{time=date;add(Calendar.DAY_OF_YEAR,3)}
+        f.format(calendar.time)
+    }.getOrNull()
+    fun effectiveDate(kind:String,serverDate:String,orderDate:String):String=
+        if(type(kind)=="emi")emiDeadline(orderDate)?:serverDate else serverDate
+    fun cardLabel(bank:String,lastFour:String):String{
+        val suffix=lastFour.trim().takeIf{it.matches(Regex("[0-9]{4}"))}
+        return listOfNotNull(bank.trim().takeIf{it.isNotEmpty()},suffix?.let{"•••• $it"}).joinToString(" · ")
+    }
     fun type(value:String):String=value.trim().lowercase(Locale.ROOT).replace('-','_').replace(' ','_')
     fun isDue(kind:String,days:Int):Boolean{
         val t=type(kind)
