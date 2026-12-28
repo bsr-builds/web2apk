@@ -227,7 +227,7 @@ internal class OsrAttachmentPreview(
         list.setSelectionFromTop(first,(offset*next/old).roundToInt())
     }
     /** Use content from the picker or an already-shared Drive file, never account cookies. */
-    fun show(name:String,local:Uri?=null,driveLink:String?=null,undoAction:(()->Unit)?=null,removeAction:(()->Unit)?=null){
+    fun show(name:String,local:Uri?=null,driveLink:String?=null,undoAction:(()->Unit)?=null,removeAction:(()->Unit)?=null,deleteAction:(()->Unit)?=null){
         if(activity.isDestroyed||activity.isFinishing)return
         val dialog=Dialog(activity);activeDialog=dialog
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -240,6 +240,19 @@ internal class OsrAttachmentPreview(
             textSize=23f
         }
         header.addView(download,LinearLayout.LayoutParams(dp(48),dp(48)))
+        if(deleteAction!=null){
+            val delete=control(""){deleteAction()}.apply{
+                contentDescription="Delete uploaded file"
+                val trash=activity.getDrawable(android.R.drawable.ic_menu_delete)?.mutate()
+                trash?.setTint(Color.WHITE);trash?.setBounds(0,0,dp(24),dp(24))
+                setCompoundDrawables(null,null,null,null);setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffb43842.toInt()))
+                setPadding(dp(12),dp(12),dp(12),dp(12))
+                // Button icon is centered as a single compound drawable.
+                setCompoundDrawables(trash,null,null,null)
+            }
+            header.addView(delete,LinearLayout.LayoutParams(dp(48),dp(48)))
+        }
+
         if(undoAction!=null||removeAction!=null){
             val more=control("⋮"){}
             more.contentDescription="Attachment actions"
