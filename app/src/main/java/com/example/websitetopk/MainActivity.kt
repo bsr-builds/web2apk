@@ -342,6 +342,44 @@ class MainActivity: Activity() {
     private fun loginText(value:String,size:Float,color:Int,bold:Boolean=false)=centered(value,size,color,bold).apply{
         textSize=controlSize(size);includeFontPadding=false;typeface=uiFont(bold)
     }
+    // Shared visual treatment for login and blocking form operations.
+    private fun blockingOverlay(title:String,message:String):FrameLayout {
+        val overlay=FrameLayout(this).apply{
+            setBackgroundColor(0xb3000000.toInt());isClickable=true;isFocusable=true;isFocusableInTouchMode=true
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val panel=column().apply{gravity=Gravity.CENTER;setPadding(dp(16),0,dp(16),0)}
+        panel.addView(ProgressBar(this).apply{indeterminateTintList=android.content.res.ColorStateList.valueOf(white)},LinearLayout.LayoutParams(dp(44),dp(44)))
+        space(panel,15);panel.addView(loginText(title,15.6f,white,true).apply{letterSpacing=0.04f})
+        space(panel,8);panel.addView(loginText(message,13f,white))
+        overlay.addView(panel,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
+        return overlay
+    }
+    private var formBlocker:android.app.Dialog?=null
+    private fun showFormBlocker(form:android.app.Dialog,title:String,message:String){
+        val keyboard=getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        form.window?.decorView?.let{keyboard.hideSoftInputFromWindow(it.windowToken,0)}
+        form.currentFocus?.clearFocus()
+        val overlay=blockingOverlay(title,message)
+        val blocker=android.app.Dialog(this).apply{
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            setCancelable(false);setCanceledOnTouchOutside(false)
+            setContentView(overlay)
+            window?.apply{
+                setBackgroundDrawableResource(android.R.color.transparent)
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            }
+            show()
+            window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT)
+            overlay.requestFocus()
+        }
+        formBlocker=blocker
+    }
+    private fun hideFormBlocker(){
+        formBlocker?.dismiss();formBlocker=null
+    }
     private data class LoginField(val box:FrameLayout,val input:EditText,val feedback:TextView,val refresh:(Boolean)->Unit)
     private fun loginInput(h:String,iconName:String,type:Int):LoginField {
         val subtle=muted;val fill=surface;val dark=ink
@@ -549,12 +587,7 @@ class MainActivity: Activity() {
             submitting=true;sign.isEnabled=false;status.visibility=View.GONE
             (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
             root.requestFocus()
-            val overlay=FrameLayout(this).apply{setBackgroundColor(0xb3000000.toInt());isClickable=true;isFocusable=true}
-            val loading=column().apply{gravity=Gravity.CENTER;setPadding(dp(16),0,dp(16),0)}
-            loading.addView(ProgressBar(this).apply{indeterminateTintList=android.content.res.ColorStateList.valueOf(white)},LinearLayout.LayoutParams(dp(44),dp(44)))
-            space(loading,15);loading.addView(loginText("AUTHENTICATING...",15.6f,white,true).apply{letterSpacing=0.04f})
-            space(loading,8);loading.addView(loginText("Please wait while we verify your credentials",13f,white))
-            overlay.addView(loading,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
+            val overlay=blockingOverlay("AUTHENTICATING...","Please wait while we verify your credentials")
             val frame=root.parent as? ViewGroup;frame?.addView(overlay,ViewGroup.LayoutParams(-1,-1))
             executor.execute{
                 try{api.login(user,pass);runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);password.input.text.clear();userEmail=user;loggedIn=true;showHome()}}}
@@ -1235,8 +1268,35 @@ class MainActivity: Activity() {
         footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         footer.addView(cancel,LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
         footer.addView(save,LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
-        fun busy(on:Boolean){save.isEnabled=!on;cancel.isEnabled=!on;close.isEnabled=!on;del?.isEnabled=!on;dialog.setCancelable(!on)}
+        var submitting=false
+        fun busy(on:Boolean){
+            submitting=on;save.isEnabled=!on;cancel.isEnabled=!on;close.isEnabled=!on;del?.isEnabled=!on
+            dialog.setCancelable(!on);dialog.setCanceledOnTouchOutside(!on)
+            if(!on)hideFormBlocker()
+        }
+        fun mutate(action:String,payload:Map<String,String>,attachments:Map<String,List<Uri>>){
+            if(submitting||isDestroyed||!dialog.isShowing)return
+            val deleting=action=="delete"
+            busy(true)
+            showFormBlocker(dialog,if(deleting)"DELETING..." else "SAVING...",if(deleting)"Please wait while we delete the record" else "Please wait while we save your changes")
+            executor.execute{
+                val result=runCatching{api.mutate(section,action,key,payload,attachments)}
+                runOnUiThread{
+                    if(!isDestroyed){
+                        busy(false)
+                        result.fold(
+                            onSuccess={message->dialog.dismiss();toast(if(deleting)"Deleted" else message);loadSection()},
+                            onFailure={error->
+                                if(error is SessionExpired)dialog.dismiss()
+                                fail(error as? Exception ?: Exception("Unable to complete the request.",error))
+                            }
+                        )
+                    }
+                }
+            }
+        }
         save.setOnClickListener{
+            if(submitting)return@setOnClickListener
             val values=readers.mapValues{it.value().trim()}
             val invalidAmount=moneyFields.firstOrNull{!values[it].isNullOrBlank()&&values[it]?.toDoubleOrNull()?.isFinite()!=true}
             if(invalidAmount!=null){toast("Enter a valid "+title(invalidAmount)+".");return@setOnClickListener}
@@ -1249,18 +1309,13 @@ class MainActivity: Activity() {
             }
             val payload=values.filterValues{it.isNotEmpty()}.toMutableMap()
             if(order&&!payload.containsKey("is_delivered"))payload["is_delivered"]="0"
-            busy(true)
-            executor.execute{
-                try{val message=api.mutate(section,if(key==null)"add" else "update",key,payload,files.toMap());runOnUiThread{if(!isDestroyed){dialog.dismiss();toast(message);loadSection()}}}
-                catch(e:Exception){runOnUiThread{if(!isDestroyed){busy(false);if(e is SessionExpired)dialog.dismiss();fail(e)}}}
-            }
+            mutate(if(key==null)"add" else "update",payload,files.toMap())
         }
         del?.setOnClickListener{
             AlertDialog.Builder(this).setTitle("Delete this record?")
                 .setMessage(if(section.key in listOf("bank_accounts","credit_cards","orders"))"This can also remove related payments, deposits or uploaded files. This cannot be undone in the app." else "This permanently deletes the selected record.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
-                    busy(true)
-                    executor.execute{try{api.mutate(section,"delete",key,emptyMap(),emptyMap());runOnUiThread{if(!isDestroyed){dialog.dismiss();toast("Deleted");loadSection()}}}catch(e:Exception){runOnUiThread{if(!isDestroyed){busy(false);fail(e)}}}}
+                    mutate("delete",emptyMap(),emptyMap())
                 }.show()
         }
         dialog.setOnDismissListener{pendingFileField=null;pendingFiles=null;pendingFileLabel=null}
@@ -1298,5 +1353,5 @@ class MainActivity: Activity() {
             pendingFileLabel?.text=uris.size.toString()+" file(s) selected"
         }
     }
-    override fun onDestroy(){loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
