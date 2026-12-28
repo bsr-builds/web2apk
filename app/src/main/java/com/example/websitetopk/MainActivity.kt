@@ -221,6 +221,10 @@ class MainActivity: Activity() {
     private var sortKey=""
     private var sortDesc=true
     private var statusFilter=""
+    private val tableFilters=mutableMapOf<String,OsrTableFilters.State>()
+    private lateinit var tableFilterButton:Button
+    private fun filterState(section:String)=tableFilters.getOrPut(section){OsrTableFilters.State()}
+    private fun filterTitle(section:String)=filterState(section).count().let{if(it==0)"Filter" else "Filter ($it)"}
     private var userEmail=""
     private var drawer:View?=null
     private var ready=false
@@ -308,6 +312,15 @@ class MainActivity: Activity() {
         middle.addView(txt(groupTitle(),20f,ink,true))
         middle.addView(txt("Manage your OSR records",12f,muted))
         top.addView(middle,LinearLayout.LayoutParams(0,-2,1f))
+        top.addView(button("",false).apply{
+            withIcon(if(appearance.dark)"sun" else "moon",gold,20);setPadding(dp(11),0,dp(11),0);gravity=Gravity.CENTER
+            contentDescription=if(appearance.dark)"Switch to light mode" else "Switch to dark mode"
+            setOnClickListener{
+                val query=if(::search.isInitialized)search.text.toString() else ""
+                appearance=appearance.copy(dark=!appearance.dark);appearance.save(this@MainActivity);applyAppearanceTheme()
+                showHome();if(query.isNotBlank()&&::search.isInitialized)search.setText(query)
+            }
+        },LinearLayout.LayoutParams(dp(42),dp(44)).apply{rightMargin=dp(6)})
         top.addView(button("",false).apply{withIcon("settings",gold,20);setPadding(dp(12),0,dp(12),0);gravity=Gravity.CENTER;contentDescription="Settings";setOnClickListener{showSettings()}},LinearLayout.LayoutParams(dp(44),dp(44)))
         return top
     }
@@ -596,7 +609,7 @@ class MainActivity: Activity() {
     }
     private fun showLogin(){
         val appVersion=updater.currentVersion()
-        pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
+        tableFilters.clear();pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
@@ -732,16 +745,15 @@ class MainActivity: Activity() {
             appearanceCard.addView(choice.picker,LinearLayout.LayoutParams(-1,dp(48)));space(appearanceCard,10)
             return choice
         }
-        val mode=option("Display mode",listOf("Light mode","Dark mode"),if(appearance.dark)1 else 0)
         val theme=option("Colour theme",OsrAppearance.themes.map{it.name},appearance.theme)
         val fontSize=option("Font size",OsrAppearance.sizes,appearance.size)
         val fontStyle=option("Font style",OsrAppearance.styles,appearance.style)
-        fun selection()=OsrAppearance(mode.selected==1,theme.selected,fontSize.selected,fontStyle.selected)
+        fun selection()=appearance.copy(theme=theme.selected,size=fontSize.selected,style=fontStyle.selected)
         body.addView(appearanceCard)
         val scroll=ScrollView(this).apply{addView(body)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
-        footer.addView(button("Reset",false).apply{setOnClickListener{mode.setSelection(0);theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0)}},LinearLayout.LayoutParams(-2,dp(44)))
+        footer.addView(button("Reset",false).apply{setOnClickListener{theme.setSelection(0);fontSize.setSelection(1);fontStyle.setSelection(0)}},LinearLayout.LayoutParams(-2,dp(44)))
         footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         footer.addView(button("Cancel",false).apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
         footer.addView(button("Save").apply{withIcon("save",white,15);setOnClickListener{
@@ -833,8 +845,8 @@ class MainActivity: Activity() {
         main.addView(refreshContainer,LinearLayout.LayoutParams(-1,0,1f))
         content=column().apply{setPadding(dp(10),dp(10),dp(10),dp(16))};scroll.addView(content,FrameLayout.LayoutParams(-1,-2))
         filterPanel=column().apply{background=panelBg();setPadding(dp(12),dp(10),dp(12),dp(10))}
-        val filterTitle=row();filterTitle.addView(txt("Financial period",14f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
-        val reset=button("Reset",false);filterTitle.addView(reset,LinearLayout.LayoutParams(-2,dp(35)));filterPanel.addView(filterTitle);space(filterPanel,8)
+        val periodHeading=row();periodHeading.addView(txt("Financial period",14f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+        val reset=button("Reset",false);periodHeading.addView(reset,LinearLayout.LayoutParams(-2,dp(35)));filterPanel.addView(periodHeading);space(filterPanel,8)
         val modes=row();monthButton=button("Monthly",false);yearButton=button("Yearly",false)
         modes.addView(monthButton,LinearLayout.LayoutParams(0,dp(38),1f).apply{rightMargin=dp(6)});modes.addView(yearButton,LinearLayout.LayoutParams(0,dp(38),1f))
         filterPanel.addView(modes)
@@ -856,7 +868,7 @@ class MainActivity: Activity() {
         }
         reset.setOnClickListener{
             monthly=false;chosenYear=0;chosenMonth=selectableMonths().lastIndex.coerceAtLeast(0)
-            year.setSelection(0);updateMonthOptions();statusFilter="";mode();cacheKey="";loadSection()
+            year.setSelection(0);updateMonthOptions();statusFilter="";tableFilters.clear();mode();cacheKey="";loadSection()
         }
         year.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(p:AdapterView<*>?){}
@@ -887,18 +899,25 @@ class MainActivity: Activity() {
         summary=txt("",12f,white,true);box.addView(sectionHeader(sectionTitle(),sectionIcon(),summary),LinearLayout.LayoutParams(-1,-2))
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
         search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=controlSize(12f);typeface=uiFont();setTextColor(ink);setHintTextColor(muted);includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
-        val sizes=spinner(listOf("10","25","50"),0)
-        controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f));controls.addView(sizes,LinearLayout.LayoutParams(dp(68),dp(42)).apply{leftMargin=dp(8)})
+        val sizes=spinner(listOf("10","25","50"),listOf(10,25,50).indexOf(pageSize).coerceAtLeast(0))
+        controls.addView(search,LinearLayout.LayoutParams(0,dp(42),1f))
+        tableFilterButton=button(filterTitle(active.key),false).apply{
+            withIcon("filter",gold,15);setPadding(dp(6),0,dp(6),0)
+            setOnClickListener{openTableFilters(active.key,active.title,rows.filter{withinPeriod(it)}){page=0;display()}}
+        }
+        controls.addView(tableFilterButton,LinearLayout.LayoutParams(dp(96),dp(42)).apply{leftMargin=dp(6)})
+        controls.addView(sizes,LinearLayout.LayoutParams(dp(62),dp(42)).apply{leftMargin=dp(6)})
         box.addView(controls)
         val filters=when(active.key){
             "orders"->listOf("All" to "", "Pending" to "pending","In stock" to "stock","Cash pending" to "cash")
             "gift_cards"->listOf("All" to "", "Available" to "available","Redeemed" to "redeemed")
-            "bank_accounts","debit_cards","credit_cards"->listOf("All" to "","Active" to "active","Closed" to "closed")
+            "credit_cards"->listOf("All" to "","Main Active" to "active_main","Active" to "active","Closed" to "closed")
+            "bank_accounts","debit_cards"->listOf("All" to "","Active" to "active","Closed" to "closed")
             else->emptyList()
         }
         if(filters.isNotEmpty()){
             val r=row().apply{setPadding(dp(10),0,dp(10),dp(8))}
-            for((title,key) in filters)r.addView(button(title,key=="").apply{textSize=controlSize(11f);setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else gold);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
+            for((title,key) in filters)r.addView(button(title,key==statusFilter).apply{textSize=controlSize(11f);setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else gold);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
             box.addView(r)
         }
         progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
@@ -1019,12 +1038,31 @@ class MainActivity: Activity() {
             alertsBox.addView(box);space(alertsBox,10)
         }
     }
+    private fun pagedData(parent:LinearLayout,total:Int,render:(LinearLayout,Int,Int)->Unit){
+        val content=column();parent.addView(content)
+        var current=0
+        val pager=row().apply{setPadding(0,dp(6),0,0)}
+        val count=txt("",12f,muted)
+        val prev=button("‹",false).apply{contentDescription="Previous 5 entries"}
+        val next=button("›",false).apply{contentDescription="Next 5 entries"}
+        pager.addView(count,LinearLayout.LayoutParams(0,-2,1f))
+        pager.addView(prev,LinearLayout.LayoutParams(dp(42),dp(36)))
+        pager.addView(next,LinearLayout.LayoutParams(dp(42),dp(36)).apply{leftMargin=dp(6)})
+        if(total>5)parent.addView(pager)
+        fun draw(){
+            val first=current*5;val end=minOf(first+5,total);content.removeAllViews();render(content,first,end)
+            count.text=if(total==0)"0 entries" else "${first+1}–$end of "+IndianNumbers.units(total.toString())
+            prev.isEnabled=current>0;next.isEnabled=end<total
+        }
+        prev.setOnClickListener{if(current>0){current--;draw()}};next.setOnClickListener{if((current+1)*5<total){current++;draw()}}
+        draw()
+    }
     private fun chartCard(data:JSONObject):LinearLayout{
         val box=column().apply{background=panelBg();clipToOutline=true}
         box.addView(sectionHeader(data.optString("title"),"trend"),LinearLayout.LayoutParams(-1,-2))
         val body=column().apply{setPadding(dp(12),dp(10),dp(12),dp(12))};box.addView(body)
         val surface=column();body.addView(surface)
-        fun render(d:JSONObject,filter:String=""){
+        fun render(d:JSONObject,filter:String="",periodType:String=""){
             surface.removeAllViews()
             val labels=d.optJSONArray("labels")?:JSONArray()
             val series=jsonRows(d.optJSONArray("datasets")).filter{filter.isEmpty()||it.optString("label")==filter}
@@ -1032,20 +1070,32 @@ class MainActivity: Activity() {
             surface.addView(chart,LinearLayout.LayoutParams(-1,dp(220)))
             val points=series.sumOf{(it.optJSONArray("data")?:JSONArray()).length()}
             if(points==0)surface.addView(centered("No data for this period",13f,muted))
-            // Accessible exact legend values, rather than forcing users to read the graph.
+            // Five exact legend entries per page; chart itself retains all data.
             if(data.optString("type")=="donut"&&series.size==1){
                 val values=series[0].optJSONArray("data")?:JSONArray()
-                for(i in 0 until labels.length()){
-                    val r=row();r.addView(txt("●",12f,appearance.chartColors()[i%appearance.chartColors().size]),LinearLayout.LayoutParams(dp(20),-2))
-                    r.addView(txt(labels.optString(i),12f,muted),LinearLayout.LayoutParams(0,-2,1f));r.addView(txt(money(values.optDouble(i,0.0)),12f,ink,true));surface.addView(r,LinearLayout.LayoutParams(-1,dp(30)))
+                pagedData(surface,labels.length()){list,first,end->
+                    for(i in first until end){
+                        val r=row();r.addView(txt("●",12f,appearance.chartColors()[i%appearance.chartColors().size]),LinearLayout.LayoutParams(dp(20),-2))
+                        r.addView(txt(labels.optString(i),12f,muted),LinearLayout.LayoutParams(0,-2,1f));r.addView(txt(money(values.optDouble(i,0.0)),12f,ink,true));list.addView(r,LinearLayout.LayoutParams(-1,dp(30)))
+                    }
                 }
             }else{
-                series.forEachIndexed{i,ds->val a=ds.optJSONArray("data")?:JSONArray();val total=(0 until a.length()).sumOf{a.optDouble(it,0.0)}
-                    val line=row();line.addView(txt("●",12f,appearance.chartColors()[i%appearance.chartColors().size]),LinearLayout.LayoutParams(dp(20),-2));line.addView(txt(ds.optString("label"),12f,muted),LinearLayout.LayoutParams(0,-2,1f));line.addView(txt(money(total),12f,ink,true));surface.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+                pagedData(surface,series.size){list,first,end->
+                    for(i in first until end){val ds=series[i];val a=ds.optJSONArray("data")?:JSONArray();val total=(0 until a.length()).sumOf{a.optDouble(it,0.0)}
+                        val line=row();line.addView(txt("●",12f,appearance.chartColors()[i%appearance.chartColors().size]),LinearLayout.LayoutParams(dp(20),-2));line.addView(txt(ds.optString("label"),12f,muted),LinearLayout.LayoutParams(0,-2,1f));line.addView(txt(money(total),12f,ink,true));list.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+                    }
                 }
             }
             if(labels.length()>0&&series.isNotEmpty())surface.addView(button("View data",false).apply{setOnClickListener{
-                showChartData(data.optString("title"),labels,series)
+                val cards=series.map{it.optString("label")}.toSet()
+                val fy=periodYear().toString()
+                val breakdown=if(periodType.isBlank())null else jsonRows(data.optJSONArray("transactions")).filter{tx->
+                    tx.optString("card") in cards&&when(periodType){
+                        "quarterly"->tx.optString("quarter").startsWith("$fy-")
+                        else->tx.optString("financial_year")==fy
+                    }
+                }
+                showChartData(data.optString("title"),labels,series,breakdown)
             }})
         }
         if(data.optString("type")=="cashback"){
@@ -1055,27 +1105,66 @@ class MainActivity: Activity() {
             val cardList=linkedSetOf<String>();choices.forEach{key->jsonRows(periods.optJSONObject(key)?.optJSONArray("datasets")).forEach{cardList.add(it.optString("label"))}}
             val cardOptions=listOf("All cards")+cardList.toList();val card=spinner(cardOptions,0)
             body.addView(list,0,LinearLayout.LayoutParams(-1,dp(42)));body.addView(card,1,LinearLayout.LayoutParams(-1,dp(42)))
-            fun refreshChart(){selected=list.selectedItemPosition.coerceIn(0,2);render(periods.optJSONObject(choices[selected])?:JSONObject(),cardOptions.getOrNull(card.selectedItemPosition)?.takeIf{it!="All cards"}?:"")}
+            fun refreshChart(){selected=list.selectedItemPosition.coerceIn(0,2);render(periods.optJSONObject(choices[selected])?:JSONObject(),cardOptions.getOrNull(card.selectedItemPosition)?.takeIf{it!="All cards"}?:"",choices[selected])}
             val listener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){refreshChart()}}
             list.onItemSelectedListener=listener;card.onItemSelectedListener=listener;refreshChart()
         }else render(data)
         return box
     }
-    private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>){
-        showTapDialog(title+" · View Data","trend",labels.length().toString()+" rows · "+series.size+" series"){content,_->
+    private fun chartDataTable(parent:LinearLayout,headings:List<Pair<String,Int>>,rowCount:Int,cell:(Int,Int)->String){
+        pagedData(parent,rowCount){content,first,end->
             val table=column().apply{background=panelBg();clipToOutline=true}
             val horizontal=HorizontalScrollView(this).apply{isFillViewport=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
             val heading=row().apply{setBackgroundColor(goldBg)}
-            heading.addView(centered("Period / Category",12f,gold,true),LinearLayout.LayoutParams(dp(148),dp(44)))
-            series.forEach{heading.addView(centered(it.optString("label"),12f,gold,true),LinearLayout.LayoutParams(dp(145),dp(44)))}
+            headings.forEach{(label,width)->heading.addView(centered(label,12f,gold,true),LinearLayout.LayoutParams(dp(width),dp(44)))}
             table.addView(heading)
-            for(i in 0 until labels.length()){
+            for(i in first until end){
                 val r=row().apply{setBackgroundColor(if(i%2==0)surface else bg)}
-                r.addView(txt(labels.optString(i),13f,ink,true).apply{setPadding(dp(10),dp(8),dp(8),dp(8))},LinearLayout.LayoutParams(dp(148),-2))
-                series.forEach{ds->val v=ds.optJSONArray("data")?.optDouble(i,0.0)?:0.0;r.addView(txt(money(v),13f,if(v<0)red else ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(8),dp(10),dp(8))},LinearLayout.LayoutParams(dp(145),-2))}
+                headings.forEachIndexed{j,(_,width)->
+                    val v=cell(i,j)
+                    r.addView(txt(v.ifBlank{"—"},13f,ink,j==0).apply{
+                        gravity=(if(j==0)Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(8),dp(8),dp(8))
+                    },LinearLayout.LayoutParams(dp(width),-2))
+                }
                 table.addView(r,LinearLayout.LayoutParams(-1,-2));table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
             }
             content.addView(horizontal)
+        }
+    }
+    private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>,transactions:List<JSONObject>?=null){
+        showTapDialog(title+" · View Data","trend",labels.length().toString()+" rows · "+series.size+" series"){content,_->
+            val headers=listOf("Period / Category" to 148)+series.map{it.optString("label") to 145}
+            chartDataTable(content,headers,labels.length()){i,j->if(j==0)labels.optString(i) else money(series[j-1].optJSONArray("data")?.optDouble(i,0.0)?:0.0)}
+            if(transactions!=null){
+                space(content,16);content.addView(txt("Cashback Transactions",16f,ink,true));space(content,5)
+                content.addView(txt("Calculated cashback from matching orders; actual bank credit is not verified.",12f,muted));space(content,8)
+                if(transactions.isEmpty()){content.addView(txt("No matching cashback transactions",13f,muted))}
+                else{
+                    val monthKeys=listOf("")+transactions.map{it.optString("month")}.filter{it.isNotBlank()}.distinct().sortedDescending()
+                    val monthLabels=monthKeys.map{k->if(k.isBlank())"All months" else runCatching{val p=k.split("-");java.text.DateFormatSymbols(Locale.US).months[p[1].toInt()-1]+" "+p[0]}.getOrDefault(k)}
+                    val monthFilter=spinner(monthLabels,0)
+                    content.addView(monthFilter,LinearLayout.LayoutParams(-1,dp(46)));space(content,8)
+                    val filteredBox=column();content.addView(filteredBox)
+                    fun refresh(){
+                        val pick=monthKeys.getOrElse(monthFilter.selectedItemPosition.coerceAtLeast(0)){""}
+                        val selected=transactions.filter{pick.isBlank()||it.optString("month")==pick}
+                        filteredBox.removeAllViews()
+                        filteredBox.addView(txt(IndianNumbers.units(selected.size.toString())+" transactions · "+money(selected.sumOf{it.optDouble("cashback",0.0)}),12f,muted,true));space(filteredBox,6)
+                        val cols=listOf("Order Date" to 132,"Order Number" to 168,"Platform" to 125,"Card" to 200,"Amount Spent" to 128,"Rate" to 80,"Cashback" to 125)
+                        chartDataTable(filteredBox,cols,selected.size){i,j->
+                            val tx=selected[i]
+                            when(j){
+                                0->displayDateText(tx.optString("order_date"));1->tx.optString("order_number");2->tx.optString("platform");3->tx.optString("card")
+                                4->money(tx.optDouble("amount_spent",0.0));5->tx.optDouble("rate_percent",0.0).toString()+"%";else->money(tx.optDouble("cashback",0.0))
+                            }
+                        }
+                    }
+                    monthFilter.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                        override fun onNothingSelected(p:AdapterView<*>?){}
+                        override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){refresh()}
+                    };refresh()
+                }
+            }
         }
     }
     private fun renderCashAnalytics(data:List<JSONObject>){
@@ -1083,16 +1172,23 @@ class MainActivity: Activity() {
         val box=column().apply{background=panelBg();clipToOutline=true}
         box.addView(sectionHeader("Stock Out & Cash Analytics","trend"),LinearLayout.LayoutParams(-1,-2))
         val body=column().apply{setPadding(dp(10),dp(8),dp(10),dp(10))};box.addView(body)
+        val filtered=data.filter{r->filterState("cash_analytics").matches("cash_analytics"){key->value(r,key)}}
+        val filterRow=row()
+        filterRow.addView(txt(IndianNumbers.units(filtered.size.toString())+" records",12f,muted),LinearLayout.LayoutParams(0,-2,1f))
+        filterRow.addView(button(filterTitle("cash_analytics"),false).apply{
+            withIcon("filter",gold,15);setOnClickListener{openTableFilters("cash_analytics","Stock Out & Cash Analytics",data){analyticsPage=0;renderCashAnalytics(data)}}
+        },LinearLayout.LayoutParams(-2,dp(42)))
+        body.addView(filterRow);space(body,6)
         val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
         val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
         val hd=row().apply{setBackgroundColor(tableHeader)};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))};grid.addView(hd)
-        analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
-        for(r in data.subList(start,end)){
+        analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(filtered.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,filtered.size)
+        for(r in filtered.subList(start,end)){
             val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{showCellDetail(c.t,text,"Stock Out & Cash Analytics")}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
-        if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
-        body.addView(scroll);val pager=row();pager.addView(txt(if(data.isEmpty())"0 entries" else "${start+1}–$end of ${data.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{contentDescription="Previous page";isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)));pager.addView(button("›",false).apply{contentDescription="Next page";isEnabled=end<data.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)).apply{leftMargin=dp(6)});body.addView(pager)
+        if(filtered.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
+        body.addView(scroll);val pager=row();pager.addView(txt(if(filtered.isEmpty())"0 entries" else "${start+1}–$end of ${filtered.size}",12f,muted),LinearLayout.LayoutParams(0,-2,1f));pager.addView(button("‹",false).apply{contentDescription="Previous page";isEnabled=start>0;setOnClickListener{analyticsPage--;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)));pager.addView(button("›",false).apply{contentDescription="Next page";isEnabled=end<filtered.size;setOnClickListener{analyticsPage++;renderCashAnalytics(data)}},LinearLayout.LayoutParams(dp(42),dp(38)).apply{leftMargin=dp(6)});body.addView(pager)
         analyticsBox.addView(box);space(analyticsBox,12)
     }
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
@@ -1125,6 +1221,118 @@ class MainActivity: Activity() {
         openLinks(summary,context)
     }
     /** A shared, themed tap-open modal. Short content stays compact; long content scrolls. */
+    private fun openTableFilters(section:String,title:String,source:List<JSONObject>,onApply:()->Unit){
+        if(isDestroyed||isFinishing||!loggedIn)return
+        val facets=OsrTableFilters.facets(section)
+        if(facets.isEmpty())return
+        val draft=filterState(section).copyState()
+        var selected=facets.first()
+        val dialog=android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val shell=column().apply{setBackgroundColor(surface)}
+        val header=row().apply{background=gradient();setPadding(dp(8),dp(10),dp(8),dp(10))}
+        header.addView(button("×",false).apply{background=rounded(Color.TRANSPARENT,6);setTextColor(white);contentDescription="Close filters";setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(dp(40),dp(42)))
+        header.addView(txt("Filter "+title,16f,white,true),LinearLayout.LayoutParams(0,-2,1f))
+        val clear=button("Clear All",false).apply{background=rounded(Color.TRANSPARENT,6);setTextColor(white)}
+        header.addView(clear,LinearLayout.LayoutParams(-2,dp(42)));shell.addView(header)
+        val body=row().apply{gravity=Gravity.TOP}
+        val nav=column().apply{setBackgroundColor(bg)}
+        val navScroll=ScrollView(this).apply{isFillViewport=true;addView(nav,FrameLayout.LayoutParams(-1,-2))}
+        body.addView(navScroll,LinearLayout.LayoutParams(dp(if(resources.configuration.screenWidthDp>=600)170 else 116),-1))
+        body.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(dp(1),-1))
+        val pane=column().apply{setPadding(dp(12),dp(12),dp(12),dp(12))}
+        val paneScroll=ScrollView(this).apply{isFillViewport=true;addView(pane,FrameLayout.LayoutParams(-1,-2))}
+        body.addView(paneScroll,LinearLayout.LayoutParams(0,-1,1f));shell.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        val footer=row().apply{setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(surface)}
+        val count=txt("",12f,muted);footer.addView(count,LinearLayout.LayoutParams(0,-2,1f))
+        val apply=button("Apply Filters");footer.addView(apply,LinearLayout.LayoutParams(-2,dp(46)));shell.addView(footer)
+        fun status(){
+            count.text=IndianNumbers.units(source.count{r->draft.matches(section){key->value(r,key)}}.toString())+" matching"
+        }
+        fun render(){
+            nav.removeAllViews();pane.removeAllViews();paneScroll.scrollTo(0,0)
+            for(f in facets){
+                nav.addView(button(f.label,f==selected).apply{
+                    gravity=Gravity.START or Gravity.CENTER_VERTICAL;maxLines=2;setPadding(dp(9),dp(6),dp(8),dp(6))
+                    setOnClickListener{selected=f;render()}
+                },LinearLayout.LayoutParams(-1,dp(58)).apply{bottomMargin=dp(2)})
+            }
+            pane.addView(txt(selected.label,16f,ink,true));space(pane,10)
+            if(selected.key=="date"){
+                val monthKeys=source.map{r->OsrTableFilters.date(section){key->value(r,key)}.take(7)}.filter{it.length==7}.distinct().sortedDescending().toMutableList()
+                if(draft.month.isNotBlank()&&draft.month !in monthKeys)monthKeys.add(draft.month)
+                val keys=listOf("")+monthKeys
+                val options=keys.map{k->if(k.isBlank())"All months" else runCatching{val parts=k.split("-");java.text.DateFormatSymbols(Locale.US).months[parts[1].toInt()-1]+" "+parts[0]}.getOrDefault(k)}
+                pane.addView(txt("Month",12f,muted,true));space(pane,4)
+                val picker=spinner(options,keys.indexOf(draft.month).coerceAtLeast(0));pane.addView(picker,LinearLayout.LayoutParams(-1,dp(44)))
+                picker.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                    override fun onNothingSelected(p:AdapterView<*>?){}
+                    override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){draft.month=keys.getOrElse(pos){""};status()}
+                }
+                space(pane,12)
+                fun dateControl(label:String,isStart:Boolean){
+                    pane.addView(txt(label,12f,muted,true));space(pane,4)
+                    val line=row()
+                    fun current()=if(isStart)draft.from else draft.to
+                    val pick=button(current().takeIf{it.isNotBlank()}?.let{displayDateText(it)}?:"dd MMM yyyy",false).apply{
+                        withIcon("calendar",gold,16);background=fieldBackground();setTextColor(ink);gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                    }
+                    fun assign(v:String){if(isStart)draft.from=v else draft.to=v;pick.text=if(v.isBlank())"dd MMM yyyy" else displayDateText(v);status()}
+                    pick.setOnClickListener{
+                        val cal=Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"))
+                        val parts=current().split("-")
+                        if(parts.size==3)runCatching{cal.set(parts[0].toInt(),parts[1].toInt()-1,parts[2].toInt())}
+                        val d=android.app.DatePickerDialog(this,{_,y,m,day->assign(String.format(Locale.US,"%04d-%02d-%02d",y,m+1,day))},cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH))
+                        d.datePicker.maxDate=System.currentTimeMillis();d.show()
+                    }
+                    line.addView(pick,LinearLayout.LayoutParams(0,dp(46),1f))
+                    line.addView(button("×",false).apply{contentDescription="Clear "+label;setOnClickListener{assign("")}},LinearLayout.LayoutParams(dp(40),dp(46)).apply{leftMargin=dp(4)})
+                    pane.addView(line);space(pane,12)
+                }
+                dateControl("From date",true);dateControl("To date",false)
+                pane.addView(txt("Date filters apply within the selected financial period.",12f,muted))
+            }else{
+                val key=selected.key
+                val selectedValues=draft.selections.getOrPut(key){linkedSetOf()}
+                val options=(source.flatMap{r->OsrTableFilters.values(key){field->value(r,field)}}+selectedValues).distinctBy{it.lowercase(Locale.ROOT)}.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                val paymentLabels=if(key in setOf("payment_mode","gc_payment_mode"))jsonRows(dashboard.optJSONArray("filter_payment_options")).associate{
+                    val suffix=it.optString("suffix");("****"+suffix) to (it.optString("bank")+" - "+it.optString("holder")+" (****"+suffix+")")
+                }else emptyMap()
+                fun optionLabel(option:String)=paymentLabels[option]?:option
+                val optionSearch=EditText(this).apply{hint="Search options";setSingleLine();setTextColor(ink);setHintTextColor(muted);textSize=controlSize(13f);typeface=uiFont();background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
+                pane.addView(optionSearch,LinearLayout.LayoutParams(-1,dp(42)));space(pane,6)
+                val optionList=column();pane.addView(optionList)
+                fun optionsFor(query:String){
+                    optionList.removeAllViews()
+                    val shown=options.filter{it.contains(query,true)||optionLabel(it).contains(query,true)}
+                    if(shown.isEmpty())optionList.addView(txt("No options available",13f,muted))
+                    for(option in shown){
+                        val cb=CheckBox(this@MainActivity).apply{
+                            text=optionLabel(option);isChecked=selectedValues.any{it.equals(option,true)};setTextColor(ink);textSize=controlSize(13f);typeface=uiFont()
+                            buttonTintList=android.content.res.ColorStateList.valueOf(accent);minHeight=dp(44);setPadding(0,dp(4),0,dp(4))
+                            setOnCheckedChangeListener{_,checked->if(checked)selectedValues.add(option) else selectedValues.removeAll{it.equals(option,true)};status()}
+                        }
+                        optionList.addView(cb,LinearLayout.LayoutParams(-1,-2))
+                    }
+                }
+                optionSearch.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){optionsFor(s?.toString().orEmpty())};override fun afterTextChanged(e:Editable?){} })
+                optionsFor("")
+            }
+            status()
+        }
+        clear.setOnClickListener{draft.clear();render()}
+        apply.setOnClickListener{
+            if(draft.from.isNotBlank()&&draft.to.isNotBlank()&&draft.from>draft.to){toast("From date must be before To date.");return@setOnClickListener}
+            tableFilters[section]=draft.copyState();dialog.dismiss();onApply()
+        }
+        dialog.setContentView(shell);dialog.show()
+        dialog.window?.apply{
+            setBackgroundDrawableResource(android.R.color.transparent);addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        render()
+    }
     private fun showTapDialog(title:String,glyph:String,subtitle:String="",build:(LinearLayout,android.app.Dialog)->Unit){
         if(isDestroyed||isFinishing||!loggedIn)return
         val dialog=android.app.Dialog(this)
@@ -1198,13 +1406,16 @@ class MainActivity: Activity() {
     }
     private fun display(){
         if(!ready||!loggedIn)return
+        tableFilterButton.text=filterTitle(active.key);tableFilterButton.isEnabled=!loading&&!loadError
         val base=rows.filter{withinPeriod(it)}
+        val extra=filterState(active.key)
         val q=search.text.toString().lowercase(Locale.ROOT)
         val cols=columns().filter{monthly||it.k!="statement"};val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
-        var filtered=base.filter{(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q)||displayedDateFields.any{key->displayDateText(value(it,key)).lowercase(Locale.ROOT).contains(q)})&&when(statusFilter){
+        var filtered=base.filter{extra.matches(active.key){key->value(it,key)}&&(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q)||displayedDateFields.any{key->displayDateText(value(it,key)).lowercase(Locale.ROOT).contains(q)})&&when(statusFilter){
             "pending"->!delivered(it);"stock"->inStock(it);"cash"->pendingCash(it)>0
             "available"->it.optDouble("remaining_balance",0.0)>0&& !value(it,"redeem_status").equals("Redeemed",true)
             "redeemed"->value(it,"redeem_status").equals("Redeemed",true)||it.optDouble("remaining_balance",0.0)<=0
+            "active_main"->value(it,"status").ifBlank{"Active"}.equals("Active",true)&&value(it,"card_type").lowercase(Locale.ROOT).replace("-"," ")!="add on"
             "active"->value(it,"status").ifBlank{"Active"}.equals("Active",true);"closed"->value(it,"status").equals("Closed",true);else->true}}
         if(sort!=null){filtered=if(sort.num)filtered.sortedBy{it.optDouble(sort.k,0.0)} else filtered.sortedBy{value(it,sort.k)};if(sortDesc)filtered=filtered.reversed()}
         visibleRows=filtered

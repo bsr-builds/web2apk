@@ -35,8 +35,11 @@ class OsrIcon(private val name:String, color:Int, private val sizePx:Int):Drawab
             "file","pdf"->{path(6f,3f,14f,3f,20f,9f,20f,21f,6f,21f,6f,3f);path(14f,3f,14f,9f,20f,9f);line(9f,13f,17f,13f);line(9f,17f,17f,17f)}
             "image"->{rect(3f,4f,21f,20f,2f);canvas.drawCircle(8f,9f,2f,pen);path(4f,18f,10f,12f,14f,16f,17f,11f,20f,15f)}
             "info"->{canvas.drawCircle(12f,12f,9f,pen);line(12f,11f,12f,17f);canvas.drawCircle(12f,7f,.6f,pen)}
+            "filter"->{path(3f,4f,21f,4f,14f,12f,14f,20f,10f,17f,10f,12f,3f,4f)}
             "calendar"->{rect(4f,5f,20f,21f);line(4f,10f,20f,10f);line(8f,3f,8f,7f);line(16f,3f,16f,7f)}
             "save"->{path(4f,3f,17f,3f,21f,7f,21f,21f,3f,21f,3f,3f,4f,3f);rect(7f,3f,16f,10f,0.5f);rect(7f,14f,17f,21f,0.5f)}
+            "sun"->{canvas.drawCircle(12f,12f,4f,pen);for(i in 0..7){val a=i*Math.PI/4;line((12+7*kotlin.math.cos(a)).toFloat(),(12+7*kotlin.math.sin(a)).toFloat(),(12+10*kotlin.math.cos(a)).toFloat(),(12+10*kotlin.math.sin(a)).toFloat())}}
+            "moon"->{val shape=Path().apply{moveTo(20f,15f);cubicTo(12f,17f,7f,9f,10f,3.5f);cubicTo(2f,5f,0.5f,14f,6f,19f);cubicTo(11f,24f,18f,21f,20f,15f);close()};canvas.drawPath(shape,pen)}
             "settings"->{canvas.drawCircle(12f,12f,4f,pen);canvas.drawCircle(12f,12f,8f,pen);for(i in 0..7){val a=i*Math.PI/4;line((12+8*kotlin.math.cos(a)).toFloat(),(12+8*kotlin.math.sin(a)).toFloat(),(12+11*kotlin.math.cos(a)).toFloat(),(12+11*kotlin.math.sin(a)).toFloat())}}
             "menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
             "orders"->{rect(5f,3f,19f,21f);for(y in listOf(8f,12f,16f)){line(8f,y,10f,y);line(12f,y,16f,y)}}
