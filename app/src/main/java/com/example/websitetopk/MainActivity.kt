@@ -226,10 +226,18 @@ class MainActivity: Activity() {
     private var ready=false
     private var loading=false
     private var loadError=false
-    private val today=Calendar.getInstance()
+    private val today=Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"))
     private val fiscalStart=today.get(Calendar.YEAR)-(if(today.get(Calendar.MONTH)<3)1 else 0)
     private val yearValues=(fiscalStart downTo minOf(2022,fiscalStart)).toList()
     private val monthValues=listOf(4,5,6,7,8,9,10,11,12,1,2,3)
+    // A financial year starts in April; historical years retain all months.
+    private fun selectableMonths(fy:Int=periodYear()):List<Int>{
+        val now=Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"))
+        val currentYear=now.get(Calendar.YEAR)
+        val currentMonth=now.get(Calendar.MONTH)+1
+        return monthValues.filter { m -> (if(m<4) fy+1 else fy)*12+m <= currentYear*12+currentMonth }
+    }
+    private fun monthLabels()=selectableMonths().map{java.text.DateFormatSymbols(Locale.US).months[it-1]}
     private var chosenYear=0
     private var chosenMonth=monthValues.indexOf(today.get(Calendar.MONTH)+1)
     private lateinit var root:LinearLayout
@@ -783,8 +791,8 @@ class MainActivity: Activity() {
     private fun closeDrawer(){drawer?.let{(it.parent as? ViewGroup)?.removeView(it)};drawer=null}
     override fun onBackPressed(){if(drawer!=null)closeDrawer() else super.onBackPressed()}
     private fun switchSection(s:Section){active=s;page=0;analyticsPage=0;statusFilter="";sortKey=s.date;sortDesc=true;showHome()}
-    private fun spinner(values:List<String>,selected:Int):Spinner=Spinner(this).apply{
-        adapter=object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_spinner_item,values){
+    private fun spinnerAdapter(values:List<String>):ArrayAdapter<String> =
+        object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_spinner_item,values){
             init{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
             override fun getView(position:Int,convertView:View?,parent:ViewGroup):View=super.getView(position,convertView,parent).apply{
                 (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(12f);setTextColor(ink);includeFontPadding=false}
@@ -793,6 +801,8 @@ class MainActivity: Activity() {
                 (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(13f);setTextColor(ink)}
             }
         }
+    private fun spinner(values:List<String>,selected:Int):Spinner=Spinner(this).apply{
+        adapter=spinnerAdapter(values)
         background=fieldBackground();setPopupBackgroundDrawable(rounded(surface,8));setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
@@ -830,19 +840,39 @@ class MainActivity: Activity() {
         filterPanel.addView(modes)
         val selectors=row()
         year=spinner(yearValues.map{"FY "+it+"-"+(it+1)},chosenYear)
-        month=spinner(monthValues.map{java.text.DateFormatSymbols(Locale.US).months[it-1]},chosenMonth)
+        chosenMonth=chosenMonth.coerceIn(0,selectableMonths().lastIndex.coerceAtLeast(0))
+        month=spinner(monthLabels(),chosenMonth)
         selectors.addView(month,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(6)})
         selectors.addView(year,LinearLayout.LayoutParams(0,dp(44),1f))
         space(filterPanel,8);filterPanel.addView(selectors);content.addView(filterPanel);space(content,12)
         fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)accent else goldBg,6);monthButton.setTextColor(if(monthly)white else gold);yearButton.background=rounded(if(!monthly)accent else goldBg,6);yearButton.setTextColor(if(!monthly)white else gold)}
         monthButton.setOnClickListener{if(!monthly){monthly=true;mode();cacheKey="";loadSection()}}
         yearButton.setOnClickListener{if(monthly){monthly=false;mode();cacheKey="";loadSection()}}
-        reset.setOnClickListener{monthly=false;chosenYear=0;chosenMonth=monthValues.indexOf(today.get(Calendar.MONTH)+1);year.setSelection(0);month.setSelection(chosenMonth);statusFilter="";mode();cacheKey="";loadSection()}
-        val change=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){
-            val yy=year.selectedItemPosition.coerceAtLeast(0);val mm=month.selectedItemPosition.coerceAtLeast(0)
-            if(yy!=chosenYear||mm!=chosenMonth){chosenYear=yy;chosenMonth=mm;if(ready){cacheKey="";loadSection()}}
-        }}
-        month.onItemSelectedListener=change;year.onItemSelectedListener=change;mode()
+        fun updateMonthOptions(){
+            val labels=monthLabels()
+            chosenMonth=chosenMonth.coerceIn(0,labels.lastIndex.coerceAtLeast(0))
+            month.adapter=spinnerAdapter(labels)
+            month.setSelection(chosenMonth)
+        }
+        reset.setOnClickListener{
+            monthly=false;chosenYear=0;chosenMonth=selectableMonths().lastIndex.coerceAtLeast(0)
+            year.setSelection(0);updateMonthOptions();statusFilter="";mode();cacheKey="";loadSection()
+        }
+        year.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(p:AdapterView<*>?){}
+            override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){
+                if(pos!=chosenYear){chosenYear=pos;updateMonthOptions();if(ready){cacheKey="";loadSection()}}
+            }
+        }
+        month.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(p:AdapterView<*>?){}
+            override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){
+                if(pos in selectableMonths().indices&&pos!=chosenMonth&&pos==month.selectedItemPosition){
+                    chosenMonth=pos;if(ready&&monthly){cacheKey="";loadSection()}
+                }
+            }
+        }
+        mode()
         dashboardNotice=txt("",12f,red).apply{visibility=View.GONE;setPadding(dp(12),dp(8),dp(12),dp(8))}
         content.addView(dashboardNotice)
         grid=column();content.addView(grid);space(content,8)
