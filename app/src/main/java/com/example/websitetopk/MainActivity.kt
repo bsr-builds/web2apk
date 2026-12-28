@@ -603,7 +603,6 @@ class MainActivity: Activity() {
         top.addView(left,LinearLayout.LayoutParams(dp(60),-1))
         val middle=column().apply{gravity=Gravity.CENTER}
         middle.addView(loginText("Order Management System",if(compact)rem else 19.5f,white,true))
-        middle.addView(loginText("App version "+appVersion,9.1f,white).apply{alpha=0.8f})
         top.addView(middle,LinearLayout.LayoutParams(0,-1,1f));top.addView(View(this),LinearLayout.LayoutParams(dp(60),-1))
         pageColumn.addView(top,LinearLayout.LayoutParams(-1,dp(80)))
         val main=column().apply{gravity=Gravity.CENTER;setPadding(dp(10),dp(15),dp(10),dp(15))}
@@ -618,8 +617,6 @@ class MainActivity: Activity() {
         banner.addView(shield,LinearLayout.LayoutParams(dp(if(compact)33 else 39),dp(if(compact)33 else 39)))
         space(banner,15)
         banner.addView(loginText("WELCOME BACK!",if(compact)19.5f else 23.4f,white,true).apply{letterSpacing=0.09f})
-        space(banner,10)
-        banner.addView(loginText("OSR v"+appVersion,11.05f,white,true).apply{background=rounded(0x33ffffff,20);setPadding(dp(15),dp(5),dp(15),dp(5))})
         card.addView(banner)
         val panel=column().apply{setPadding(dp(if(compact)20 else 30),dp(if(compact)30 else 40),dp(if(compact)20 else 30),dp(if(compact)30 else 40))}
         card.addView(panel,LinearLayout.LayoutParams(-1,-2))
