@@ -254,7 +254,6 @@ class MainActivity: Activity() {
     private var loggedIn=false
     private var pendingFilePreview:((List<Uri>)->Unit)?=null
     private var activeAttachmentPreview:OsrAttachmentPreview?=null
-    private val thumbnailExecutor=Executors.newSingleThreadExecutor()
     private val attachmentMergeExecutor=Executors.newSingleThreadExecutor()
     private var pullStatus:TextView?=null
     private var pullRefreshing=false
@@ -1527,8 +1526,7 @@ class MainActivity: Activity() {
             parent.addView(txt(title(field)+(if(field in required)" *" else ""),13f,muted,true).apply{setPadding(0,dp(7),0,dp(5))})
         }
         fun displayDate(iso:String):String=if(iso.isBlank())"dd MMM yyyy" else displayDateText(iso)
-        val refreshAttachmentNames=mutableListOf<()->Unit>()
-        fun setDate(field:String,value:String){dateValues[field]=value;dateViews[field]?.apply{text=displayDate(value);setTextColor(if(value.isBlank())muted else ink)};refreshAttachmentNames.forEach{it()}}
+        fun setDate(field:String,value:String){dateValues[field]=value;dateViews[field]?.apply{text=displayDate(value);setTextColor(if(value.isBlank())muted else ink)}}
         fun readDate(field:String):String{
             val raw=record.opt(field)
             if(raw is JSONArray){
@@ -1551,80 +1549,29 @@ class MainActivity: Activity() {
             space(parent,5)
             val picker=row().apply{background=fieldBackground();setPadding(dp(4),dp(3),dp(6),dp(3))}
             val selected=txt("No file chosen",12f,muted).apply{setPadding(dp(8),0,0,0)}
-            val selectedRows=column()
-            val mergeActions=column()
-            val selectedNames=mutableListOf<Pair<Uri,TextView>>()
             fun planned(uri:Uri)=plannedName(uri,name)
-            refreshAttachmentNames.add{selectedNames.forEach{(uri,label)->label.text=planned(uri)}}
             fun discardMerged(){
                 files[name].orEmpty().filter{it.scheme=="file"}.forEach{OsrAttachmentMerge.delete(this@MainActivity,it)}
                 mergeOriginals.remove(name)
             }
+            val previewButton=button("Preview",false)
             fun updateSelected(uris:List<Uri>){
-                selectedRows.removeAllViews();mergeActions.removeAllViews();selectedNames.clear()
-                val wasMerged=mergeOriginals[name]
-                selected.text=if(uris.isEmpty())"No file chosen" else if(wasMerged!=null)"1 merged file" else uris.size.toString()+" file(s) selected"
-                uris.forEachIndexed{index,uri->
-                    val filename=planned(uri)
-                    val item=column().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
-                    val line=row()
-                    if(name!="pdfs"&&index<12){
-                        val thumb=ImageView(this@MainActivity).apply{scaleType=ImageView.ScaleType.CENTER_CROP;setBackgroundColor(border);contentDescription="Preview "+filename}
-                        line.addView(thumb,LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(8)})
-                        thumb.setOnClickListener{previewAttachment(planned(uri),local=uri)}
-                        thumbnailExecutor.execute{
-                            val bitmap=runCatching{
-                                val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                                OsrAttachmentMerge.openUpload(this,uri).use{android.graphics.BitmapFactory.decodeStream(it,null,bounds)}
-                                require(bounds.outWidth>0&&bounds.outHeight>0){"Unsupported image"}
-                                var sample=1
-                                while(maxOf(bounds.outWidth,bounds.outHeight)/sample>240)sample*=2
-                                OsrAttachmentMerge.openUpload(this,uri).use{android.graphics.BitmapFactory.decodeStream(it,null,android.graphics.BitmapFactory.Options().apply{inSampleSize=sample})}
-                            }.getOrNull()
-                            runOnUiThread{if(!isDestroyed&&thumb.isAttachedToWindow&&bitmap!=null)thumb.setImageBitmap(bitmap)else bitmap?.recycle()}
-                        }
-                    }
-                    val titles=column()
-                    val filenameLabel=txt(filename,12f,ink).apply{maxLines=5}
-                    selectedNames.add(uri to filenameLabel);titles.addView(filenameLabel)
-                    titles.addView(txt(if(wasMerged!=null)"Merged locally · original files unchanged" else "#${index+1} · "+OsrAttachmentPreview.displayName(this,uri),11f,muted).apply{maxLines=2})
-                    line.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
-                    line.addView(button("Preview",false).apply{setOnClickListener{previewAttachment(planned(uri),local=uri)}},LinearLayout.LayoutParams(dp(84),dp(40)))
-                    line.addView(button("×",false).apply{
-                        contentDescription="Remove selected file";setTextColor(red)
-                        setOnClickListener{
-                            if(merging||submitting)return@setOnClickListener
-                            if(wasMerged!=null)discardMerged()
-                            val remaining=files[name].orEmpty().filterIndexed{i,_->i!=index};files[name]=remaining;updateSelected(remaining)
-                        }
-                    },LinearLayout.LayoutParams(dp(40),dp(40)))
-                    item.addView(line)
-                    if(uris.size>1){
-                        val orderRow=row()
-                        orderRow.addView(txt("Merge order: "+(index+1),11f,muted),LinearLayout.LayoutParams(0,-2,1f))
-                        fun move(step:Int){
-                            if(merging||submitting)return
-                            val reordered=AttachmentLayout.move(files[name].orEmpty(),index,step)
-                            files[name]=reordered;updateSelected(reordered)
-                        }
-                        orderRow.addView(button("↑",false).apply{contentDescription="Move earlier";isEnabled=index>0;setOnClickListener{move(-1)}},LinearLayout.LayoutParams(dp(44),dp(36)))
-                        orderRow.addView(button("↓",false).apply{contentDescription="Move later";isEnabled=index<uris.lastIndex;setOnClickListener{move(1)}},LinearLayout.LayoutParams(dp(44),dp(36)))
-                        item.addView(orderRow)
-                    }
-                    selectedRows.addView(item,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(5)})
-                }
-                if(wasMerged!=null){
-                    mergeActions.addView(txt("Only the merged file will be uploaded. Undo to upload the originals separately.",12f,muted).apply{setPadding(0,dp(6),0,dp(3))})
-                    mergeActions.addView(button("Undo merge",false).apply{setOnClickListener{
-                        if(merging||submitting)return@setOnClickListener
-                        discardMerged();files[name]=wasMerged;updateSelected(wasMerged)
-                    }},LinearLayout.LayoutParams(-1,dp(42)))
-                }else if(uris.size>=2){
-                    mergeActions.addView(txt("Upload separately, or merge in the numbered order above.",12f,muted).apply{setPadding(0,dp(6),0,dp(3))})
-                    mergeActions.addView(button("Merge files",false).apply{setOnClickListener{
-                        if(merging||submitting||!dialog.isShowing)return@setOnClickListener
+                selected.text=when(uris.size){0->"No file chosen";1->"1 file selected";else->"${uris.size} files selected"}
+                previewButton.visibility=if(uris.isEmpty())View.GONE else View.VISIBLE
+            }
+            fun openSelectedPreview(){
+                if(merging||submitting||!dialog.isShowing)return
+                val uris=files[name].orEmpty().toList()
+                if(uris.isEmpty())return
+                activeAttachmentPreview?.close()
+                val viewer=OsrAttachmentPreview(this@MainActivity,accent,uiFont())
+                activeAttachmentPreview=viewer
+                val originalSelection=mergeOriginals[name]
+                val mergeAction:(()->Unit)?=if(uris.size<2)null else {
+                    {
                         fun merge(direction:AttachmentLayout.Direction){
                             if(merging||submitting||isDestroyed||!dialog.isShowing)return
+                            viewer.close()
                             val originals=files[name].orEmpty().toList()
                             if(originals.size<2)return
                             merging=true
@@ -1637,21 +1584,45 @@ class MainActivity: Activity() {
                                     if(isDestroyed||!dialog.isShowing){result.getOrNull()?.let{OsrAttachmentMerge.delete(this@MainActivity,it)}}
                                     else result.onSuccess{merged->
                                         mergeOriginals[name]=originals;files[name]=listOf(merged);updateSelected(listOf(merged))
-                                        previewAttachment(planned(merged),local=merged)
-                                    }.onFailure{err->toast(err.message?.take(180)?:"Merge failed. Original selections kept.")}
+                                        openSelectedPreview()
+                                    }.onFailure{err->toast(err.message?.take(180)?:"Merge failed. Original selections kept.");openSelectedPreview()}
                                 }
                             }
                         }
                         val message=if(name=="pdfs")
-                            "Create one visual PDF. Each sheet combines up to two pages in selection order; all pages are retained. Text, links, digital signatures and forms may not remain interactive. Original PDFs are unchanged. Preview before saving."
-                            else "Create one JPG. Vertical stacks images; horizontal places them side by side. Aspect ratios and the selected order are preserved. Originals are unchanged. Preview before saving."
+                            "Create one visual PDF. All pages are retained; text, links, forms and signatures may be flattened. Originals are unchanged."
+                            else "Create one JPG in selection order. Originals are unchanged."
                         AlertDialog.Builder(this@MainActivity).setTitle("Merge ${uris.size} files").setMessage(message)
                             .setNegativeButton("Cancel",null)
                             .setNeutralButton("Horizontal"){_,_->merge(AttachmentLayout.Direction.HORIZONTAL)}
                             .setPositiveButton("Vertical"){_,_->merge(AttachmentLayout.Direction.VERTICAL)}.show()
-                    }},LinearLayout.LayoutParams(-1,dp(42)))
+                    }
+                }
+                val undoAction:(()->Unit)?=originalSelection?.let{originals->
+                    {viewer.close();discardMerged();files[name]=originals;updateSelected(originals);openSelectedPreview()}
+                }
+                val removeAction:()->Unit={
+                    val marked=BooleanArray(uris.size)
+                    AlertDialog.Builder(this@MainActivity).setTitle("Remove selected files")
+                        .setMultiChoiceItems(uris.map{OsrAttachmentPreview.displayName(this@MainActivity,it)}.toTypedArray(),marked){_,which,checked->marked[which]=checked}
+                        .setNegativeButton("Cancel",null).setPositiveButton("Remove"){_,_->
+                            if(marked.any{it}){
+                                viewer.close()
+                                if(originalSelection!=null)discardMerged()
+                                val remaining=uris.filterIndexed{i,_->!marked[i]}
+                                files[name]=remaining;updateSelected(remaining)
+                                if(remaining.isNotEmpty())openSelectedPreview()
+                            }
+                        }.show()
+                }
+                if(uris.size==1){
+                    viewer.show(planned(uris.single()),local=uris.single(),undoAction=undoAction,removeAction=removeAction)
+                }else{
+                    viewer.showSelected(uris.map{planned(it) to it},requireNotNull(mergeAction),removeAction)
                 }
             }
+            previewButton.setOnClickListener{openSelectedPreview()}
+            updateSelected(emptyList())
             picker.addView(button("Choose files",false).apply{setOnClickListener{
                 if(merging||submitting)return@setOnClickListener
                 pendingFilePreview={picked->
@@ -1668,8 +1639,7 @@ class MainActivity: Activity() {
                 }
                 startActivityForResult(intent,721)
             }},LinearLayout.LayoutParams(-2,dp(40)))
-            picker.addView(selected,LinearLayout.LayoutParams(0,-2,1f));parent.addView(picker)
-            parent.addView(selectedRows);parent.addView(mergeActions)
+            picker.addView(selected,LinearLayout.LayoutParams(0,-2,1f));picker.addView(previewButton,LinearLayout.LayoutParams(-2,dp(40)));parent.addView(picker)
             val stored=if(name=="payment_screenshots")"screenshots" else name
             val existing=record.optJSONArray(stored)
             if(existing!=null&&existing.length()>0){
@@ -1812,13 +1782,6 @@ class MainActivity: Activity() {
             })
             refresh()
         }
-        for(field in listOf("platform","order_number","payment_mode")){
-            edits[field]?.addTextChangedListener(object:TextWatcher{
-                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refreshAttachmentNames.forEach{it()}}
-                override fun afterTextChanged(e:Editable?){}
-            })
-        }
         val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
         val objectName=when(section.key){"orders"->"Order";"gift_cards"->"Gift Card";"bank_accounts"->"Bank Account";"cash_deposits"->"Cash Deposit";"debit_cards"->"Debit Card";"credit_cards"->"Credit Card";else->"Bill Payment"}
         val close=button("×",false).apply{contentDescription="Close form";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
@@ -1927,5 +1890,5 @@ class MainActivity: Activity() {
             if(picked.isNotEmpty())callback(picked)
         }
     }
-    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;thumbnailExecutor.shutdownNow();attachmentMergeExecutor.shutdownNow();installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
