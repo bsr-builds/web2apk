@@ -825,25 +825,8 @@ class MainActivity: Activity() {
                 }
             }
         }
-        space(notificationCard,12)
-        notificationCard.addView(txt("3-deposit limit tracker",14f,ink,true))
-        notificationCard.addView(txt("Select only bank accounts with a monthly three-deposit limit.",12f,muted))
-        val tracked=column();notificationCard.addView(tracked)
-        fun syncBanks(){
-            tracked.removeAllViews()
-            val banks=jsonRows(reminderData.optJSONArray("cash_deposits"))
-            if(banks.isEmpty())tracked.addView(txt(if(reminderLoading)"Loading bank account counts…"else "No bank counts available.",12f,muted))
-            banks.forEach{bank->
-                val id=bank.optString("id").ifBlank{bank.optString("name")}
-                if(id.isNotBlank()){
-                    val track=Switch(this@MainActivity).apply{text=bank.optString("name","Bank account");setTextColor(ink);typeface=uiFont();textSize=controlSize(12f);isChecked=tracksBank(id)}
-                    track.setOnCheckedChangeListener{_,v->setTrackBank(id,v);renderReminderCards()}
-                    tracked.addView(track,LinearLayout.LayoutParams(-1,dp(46)))
-                }
-            }
-        }
-        settingsAlertRefresh={syncTelegram();syncBanks()}
-        syncTelegram();syncBanks();space(notificationCard,10)
+        settingsAlertRefresh={syncTelegram()}
+        syncTelegram();space(notificationCard,10)
         notificationCard.addView(button("Sync latest reminders",false).apply{setOnClickListener{refreshReminders(force=true)}},LinearLayout.LayoutParams(-1,dp(42)))
         body.addView(notificationCard)
 
@@ -1034,13 +1017,6 @@ class MainActivity: Activity() {
         ready=true;refreshReminders()
         if(cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display()}else loadSection()
     }
-    private fun bankPrefs()=getSharedPreferences("osr_bank_limit_tracker",MODE_PRIVATE)
-    private fun bankKey(id:String):String{
-        val raw=userEmail.trim().lowercase(Locale.ROOT)+"|"+id
-        return java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}
-    }
-    private fun tracksBank(id:String)=bankPrefs().getBoolean(bankKey(id),false)
-    private fun setTrackBank(id:String,enabled:Boolean){bankPrefs().edit().putBoolean(bankKey(id),enabled).apply()}
     private fun refreshReminders(force:Boolean=false){
         if(!loggedIn||isDestroyed||reminderLoading)return
         if(!force&&System.currentTimeMillis()-reminderFetchedAt<90_000L)return
@@ -1076,6 +1052,33 @@ class MainActivity: Activity() {
             upper.addView(txt(subtitle,12f,if(days==0)amber else gold,true));line.addView(upper)
             val body=a.optString("body")
             if(body.isNotBlank())line.addView(txt(body,12f,muted).apply{setPadding(0,dp(3),0,0)})
+            val detail=a.optJSONObject("details")?:JSONObject()
+            fun field(label:String,value:String){
+                if(value.isBlank())return
+                val item=row().apply{gravity=Gravity.TOP;setPadding(0,dp(4),0,dp(2))}
+                item.addView(txt(label,12f,muted),LinearLayout.LayoutParams(dp(106),-2))
+                item.addView(txt(value,12f,ink,true).apply{setTextIsSelectable(true)},LinearLayout.LayoutParams(0,-2,1f))
+                line.addView(item)
+            }
+            fun dateField(key:String,label:String){
+                val raw=detail.optString(key)
+                if(raw.isNotBlank()&&raw!=a.optString("date"))field(label,displayDateText(raw))
+            }
+            fun amountField(key:String,label:String){
+                val v=detail.optDouble(key,Double.NaN)
+                if(v.isFinite())field(label,money(v))
+            }
+            field("Date",displayDateText(a.optString("date")))
+            field("Order number",detail.optString("order_number"))
+            field("Bank / card",detail.optString("bank_name"))
+            val last4=detail.optString("card_last4").filter{it.isDigit()}.takeLast(4)
+            if(last4.length==4)field("Card number","•••• $last4")
+            amountField("amount",detail.optString("amount_label","Amount").ifBlank{"Amount"})
+            if(a.optString("type") in setOf("due","statement")&&!detail.optDouble("amount",Double.NaN).isFinite())field("Amount","Not recorded")
+            if(!detail.has("amount")||detail.optString("amount_label")!="Purchase amount")amountField("purchase_amount","Purchase amount")
+            if(!detail.has("amount")||detail.optString("amount_label")!="Sell amount")amountField("sell_amount","Sell amount")
+            dateField("order_date","Order date");dateField("delivery_date","Delivery date")
+            dateField("statement_date","Statement date");dateField("due_date","Due date")
             if(a.optString("type")=="emi"&&a.optString("window_end").isNotBlank()){
                 val end=OsrReminderRules.daysUntil(a.optString("window_end"))
                 if(end!=null&&end>=0)line.addView(txt("Reminder window ends in $end days",12f,muted))
@@ -1091,19 +1094,36 @@ class MainActivity: Activity() {
         if(alerts.size>5){space(card,5);card.addView(button("View all ${alerts.size} reminders",false).apply{setOnClickListener{
             showTapDialog("Upcoming alerts","clock","Next 3 days"){body,_->alerts.forEach{alertRow(body,it)}}
         }},LinearLayout.LayoutParams(-1,dp(40)))}
-        val bankRows=jsonRows(reminderData.optJSONArray("cash_deposits")).filter{tracksBank(it.optString("id").ifBlank{it.optString("name")})}
-        if(bankRows.isNotEmpty()){
-            space(card,10);card.addView(txt("Cash deposit limit",14f,ink,true))
-            val today=Calendar.getInstance(OsrReminderRules.zone)
-            val remainingDays=today.getActualMaximum(Calendar.DAY_OF_MONTH)-today.get(Calendar.DAY_OF_MONTH)+1
-            bankRows.forEach{b->
-                val count=b.optInt("count",0);val left=(3-count).coerceAtLeast(0)
-                card.addView(txt(b.optString("name","Bank account")+" · $count / 3 deposits",13f,ink,true).apply{setPadding(0,dp(8),0,0)})
-                card.addView(txt("$left remaining · monthly reset in $remainingDays days",12f,if(left==0)red else muted))
-                card.addView(ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=3;progress=count.coerceIn(0,3);progressTintList=android.content.res.ColorStateList.valueOf(if(left==0)red else gold)},LinearLayout.LayoutParams(-1,dp(6)))
-            }
-        }
         reminderBox.addView(card);space(reminderBox,10)
+        if(active.key in setOf("bank_accounts","cash_deposits")){
+            val bankRows=jsonRows(reminderData.optJSONArray("cash_deposits")).filter{it.optInt("count",0)>0||(it.optBoolean("limit_configured")&&!it.isNull("limit")&&it.optInt("limit",0)>0)}
+            val panel=column().apply{background=panelBg();clipToOutline=true}
+            panel.addView(sectionHeader("Monthly cash deposits","bank"))
+            val month=Calendar.getInstance(OsrReminderRules.zone)
+            val period=SimpleDateFormat("MMMM yyyy",Locale.US).apply{timeZone=OsrReminderRules.zone}.format(month.time)
+            panel.addView(txt(period+" · Actual recorded cash deposits",12f,muted).apply{setPadding(dp(12),dp(10),dp(12),dp(10))})
+            if(bankRows.isEmpty()){
+                panel.addView(txt(if(reminderLoading)"Loading deposit counts…" else "No recorded cash deposits this month.",12f,muted).apply{setPadding(dp(12),dp(10),dp(12),dp(12))})
+            }else{
+                val headers=row().apply{setBackgroundColor(tableHeader);setPadding(dp(8),dp(8),dp(8),dp(8))}
+                headers.addView(txt("Bank account",12f,muted,true),LinearLayout.LayoutParams(0,-2,1f))
+                for(label in listOf("Deposits","Limit","Left"))headers.addView(centered(label,11f,muted,true),LinearLayout.LayoutParams(dp(62),-2))
+                panel.addView(headers)
+                bankRows.forEachIndexed{i,b->
+                    val tr=row().apply{setBackgroundColor(if(i%2==0)surface else bg);setPadding(dp(8),dp(8),dp(8),dp(8))}
+                    val count=b.optInt("count",0);val limit=b.optInt("limit",0).takeIf{b.optBoolean("limit_configured")&&!b.isNull("limit")&&it>0}
+                    val remaining=limit?.let{(it-count).coerceAtLeast(0)}
+                    tr.addView(txt(b.optString("name","Bank account"),12f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+                    tr.addView(centered(IndianNumbers.units(count.toString()),12f,ink),LinearLayout.LayoutParams(dp(62),-2))
+                    tr.addView(centered(limit?.toString()?:"—",12f,muted),LinearLayout.LayoutParams(dp(62),-2))
+                    tr.addView(centered(remaining?.toString()?:"—",12f,if(remaining==0)red else muted),LinearLayout.LayoutParams(dp(62),-2))
+                    panel.addView(tr)
+                    panel.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+                }
+                panel.addView(txt("Counts refresh from cash deposit records. Limit is shown only when configured for that account.",11f,muted).apply{setPadding(dp(12),dp(9),dp(12),dp(10))})
+            }
+            reminderBox.addView(panel);space(reminderBox,10)
+        }
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
