@@ -106,6 +106,16 @@ private class OsrApi(private val activity: Activity) {
         return read(open("/api/native/v1/dashboard/"+group+query,"GET"))
     }
     fun detail(section:Section,key:String)=read(open("/api/native/v1/records/"+section.key+"/detail?key="+enc(key),"GET")).getJSONObject("record")
+    fun reminders():JSONObject=read(open("/api/native/v1/alerts","GET"))
+    fun setTelegramAlerts(enabled:Boolean):JSONObject{
+        val c=open("/api/native/v1/alerts/telegram","POST")
+        try{
+            val data=("enabled="+(if(enabled)"1"else "0")).toByteArray(Charsets.UTF_8)
+            c.doOutput=true;c.setRequestProperty("Content-Type","application/x-www-form-urlencoded");c.setFixedLengthStreamingMode(data.size)
+            c.outputStream.use{it.write(data)}
+            return read(c)
+        }finally{c.disconnect()}
+    }
     fun logout(){try{read(open("/api/native/v1/logout","POST"))}finally{clear()}}
     private data class Upload(val field:String,val filename:String,val type:String,val bytes:ByteArray)
     private fun prepareUploads(files:Map<String,List<Uri>>):List<Upload>{
@@ -199,6 +209,13 @@ class MainActivity: Activity() {
     private lateinit var grid:LinearLayout
     private lateinit var chartsBox:LinearLayout
     private lateinit var alertsBox:LinearLayout
+    private lateinit var reminderBox:LinearLayout
+    private var reminderData=JSONObject()
+    private var reminderFetchedAt=0L
+    private var reminderLoading=false
+    private var reminderError=""
+    private var notificationSwitch:Switch?=null
+    private var settingsAlertRefresh:(()->Unit)?=null
     private lateinit var analyticsBox:LinearLayout
     private lateinit var dashboardNotice:TextView
     private var dashboard=JSONObject()
@@ -553,7 +570,7 @@ class MainActivity: Activity() {
         if(activityResumed&&installingUpdate&&state.status!="success")installHandler.postDelayed(installPoll,500)
     }
     override fun onResume(){
-        super.onResume();activityResumed=true;refreshInstallSession()
+        super.onResume();activityResumed=true;refreshInstallSession();if(loggedIn)refreshReminders()
     }
     override fun onPause(){
         activityResumed=false;installHandler.removeCallbacks(installPoll);super.onPause()
@@ -692,7 +709,7 @@ class MainActivity: Activity() {
             val overlay=blockingOverlay("AUTHENTICATING...","Please wait while we verify your credentials")
             val frame=root.parent as? ViewGroup;frame?.addView(overlay,ViewGroup.LayoutParams(-1,-1))
             executor.execute{
-                try{api.login(user,pass);runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);password.input.text.clear();userEmail=user;loggedIn=true;showHome()}}}
+                try{api.login(user,pass);runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);password.input.text.clear();userEmail=user;OsrNotifications.activate(this@MainActivity,user);reminderData=JSONObject();reminderFetchedAt=0L;reminderLoading=false;reminderError="";loggedIn=true;showHome()}}}
                 catch(e:Exception){api.clear();runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);submitting=false;sign.isEnabled=true;status.visibility=View.VISIBLE;status.text=if(e is SessionExpired)"Incorrect credentials or session expired." else (e.message?:"Login failed.")}}}
             }
         }
@@ -755,6 +772,81 @@ class MainActivity: Activity() {
         val fontStyle=option("Font style",OsrAppearance.styles,appearance.style)
         fun selection()=appearance.copy(theme=theme.selected,size=fontSize.selected,style=fontStyle.selected)
         body.addView(appearanceCard)
+        space(body,12)
+        val notificationCard=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
+        notificationCard.addView(txt("Alerts & notifications",16f,ink,true))
+        space(notificationCard,8)
+        val push=Switch(this).apply{text="Push notifications (on device)";typeface=uiFont();textSize=controlSize(13f);setTextColor(ink);isChecked=OsrNotifications.enabled(this@MainActivity)&&OsrNotifications.permitted(this@MainActivity)}
+        notificationSwitch=push;notificationCard.addView(push,LinearLayout.LayoutParams(-1,dp(48)))
+        notificationCard.addView(txt("Show Android reminders from the latest synced dates, even when the app is closed. Android may delay background reminders.",12f,muted))
+        push.setOnCheckedChangeListener{_,checked->
+            if(checked&&!OsrNotifications.permitted(this@MainActivity)){
+                if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),941)
+                }else{
+                    OsrNotifications.setEnabled(this@MainActivity,false)
+                    push.isChecked=false
+                    toast("Enable OSR notifications in Android app settings.")
+                }
+            }else{
+                OsrNotifications.setEnabled(this@MainActivity,checked)
+                if(checked)refreshReminders(force=true)
+            }
+        }
+        space(notificationCard,10)
+        val telegram=Switch(this).apply{text="Telegram alerts";typeface=uiFont();textSize=controlSize(13f);setTextColor(ink)}
+        val telegramStatus=txt("",12f,muted)
+        notificationCard.addView(telegram,LinearLayout.LayoutParams(-1,dp(48)));notificationCard.addView(telegramStatus)
+        var telegramUpdating=false
+        fun syncTelegram(){
+            val state=reminderData.optJSONObject("telegram")?:JSONObject()
+            telegramUpdating=true
+            telegram.isChecked=state.optBoolean("enabled")
+            telegram.isEnabled=state.optBoolean("configured")
+            telegramStatus.text=when{
+                reminderLoading&&reminderData.length()==0->"Checking Telegram settings…"
+                !state.optBoolean("configured")->"Telegram bot and private chat must be configured on OSR server."
+                state.optBoolean("enabled")->"Enabled · server scheduled alerts"
+                else->"Disabled"
+            }
+            telegramUpdating=false
+        }
+        telegram.setOnCheckedChangeListener{_,checked->
+            if(telegramUpdating||!telegram.isEnabled)return@setOnCheckedChangeListener
+            telegram.isEnabled=false;telegramStatus.text="Saving Telegram settings…"
+            executor.execute{
+                val result=runCatching{api.setTelegramAlerts(checked)}
+                runOnUiThread{
+                    if(isDestroyed||!loggedIn)return@runOnUiThread
+                    result.onSuccess{answer->
+                        val state=answer.optJSONObject("telegram")?:JSONObject().put("configured",true).put("enabled",checked)
+                        reminderData.put("telegram",state);syncTelegram();toast("Telegram settings saved.")
+                    }.onFailure{syncTelegram();toast(it.message?.take(120)?:"Unable to save Telegram settings.")}
+                }
+            }
+        }
+        space(notificationCard,12)
+        notificationCard.addView(txt("3-deposit limit tracker",14f,ink,true))
+        notificationCard.addView(txt("Select only bank accounts with a monthly three-deposit limit.",12f,muted))
+        val tracked=column();notificationCard.addView(tracked)
+        fun syncBanks(){
+            tracked.removeAllViews()
+            val banks=jsonRows(reminderData.optJSONArray("cash_deposits"))
+            if(banks.isEmpty())tracked.addView(txt(if(reminderLoading)"Loading bank account counts…"else "No bank counts available.",12f,muted))
+            banks.forEach{bank->
+                val id=bank.optString("id").ifBlank{bank.optString("name")}
+                if(id.isNotBlank()){
+                    val track=Switch(this@MainActivity).apply{text=bank.optString("name","Bank account");setTextColor(ink);typeface=uiFont();textSize=controlSize(12f);isChecked=tracksBank(id)}
+                    track.setOnCheckedChangeListener{_,v->setTrackBank(id,v);renderReminderCards()}
+                    tracked.addView(track,LinearLayout.LayoutParams(-1,dp(46)))
+                }
+            }
+        }
+        settingsAlertRefresh={syncTelegram();syncBanks()}
+        syncTelegram();syncBanks();space(notificationCard,10)
+        notificationCard.addView(button("Sync latest reminders",false).apply{setOnClickListener{refreshReminders(force=true)}},LinearLayout.LayoutParams(-1,dp(42)))
+        body.addView(notificationCard)
+
         val scroll=ScrollView(this).apply{addView(body)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
@@ -769,10 +861,11 @@ class MainActivity: Activity() {
             toast("Settings saved.")
         }},LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
         dialog.setOnDismissListener{
+            settingsAlertRefresh=null;notificationSwitch=null
             if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
         }
         dialog.setContentView(shell);dialog.show();dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(580)),minOf((resources.displayMetrics.heightPixels*0.87).toInt(),dp(760)))}
-        refreshInstallSession()
+        refreshInstallSession();refreshReminders()
         if(!updateChecked&&!checkingUpdate&&!installingUpdate&&!waitingInstallPermission)checkUpdate()
     }
     private fun navPanel():ScrollView {
@@ -793,7 +886,7 @@ class MainActivity: Activity() {
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
         menu.addView(button("Logout",false).apply{withIcon("logout",goldLight);setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
-            closeDrawer();loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
+            closeDrawer();OsrNotifications.logout(this@MainActivity);reminderData=JSONObject();reminderFetchedAt=0L;reminderLoading=false;loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
         }},LinearLayout.LayoutParams(-1,dp(46)))
         return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(navy);addView(menu)}
     }
@@ -893,6 +986,7 @@ class MainActivity: Activity() {
         dashboardNotice=txt("",12f,red).apply{visibility=View.GONE;setPadding(dp(12),dp(8),dp(12),dp(8))}
         content.addView(dashboardNotice)
         grid=column();content.addView(grid);space(content,8)
+        reminderBox=column();content.addView(reminderBox);renderReminderCards()
         val group=groupSections()
         if(group.size>1){
             val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=controlSize(12f);setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(46),1f).apply{rightMargin=dp(5)})};content.addView(tabs);space(content,10)
@@ -937,8 +1031,88 @@ class MainActivity: Activity() {
         space(content,14);content.addView(centered("© "+today.get(Calendar.YEAR)+" OSR · Order Management System",11f,muted))
         search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){page=0;display()};override fun afterTextChanged(e:Editable?){} })
         sizes.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){pageSize=listOf(10,25,50)[pos];page=0;display()}}
-        ready=true
+        ready=true;refreshReminders()
         if(cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display()}else loadSection()
+    }
+    private fun bankPrefs()=getSharedPreferences("osr_bank_limit_tracker",MODE_PRIVATE)
+    private fun bankKey(id:String):String{
+        val raw=userEmail.trim().lowercase(Locale.ROOT)+"|"+id
+        return java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+    private fun tracksBank(id:String)=bankPrefs().getBoolean(bankKey(id),false)
+    private fun setTrackBank(id:String,enabled:Boolean){bankPrefs().edit().putBoolean(bankKey(id),enabled).apply()}
+    private fun refreshReminders(force:Boolean=false){
+        if(!loggedIn||isDestroyed||reminderLoading)return
+        if(!force&&System.currentTimeMillis()-reminderFetchedAt<90_000L)return
+        val owner=userEmail;reminderLoading=true;reminderError="";settingsAlertRefresh?.invoke()
+        executor.execute{
+            val result=runCatching{api.reminders()}
+            runOnUiThread{
+                if(isDestroyed||!loggedIn||owner!=userEmail){reminderLoading=false;return@runOnUiThread}
+                reminderLoading=false
+                result.onSuccess{data->reminderData=data;reminderFetchedAt=System.currentTimeMillis();OsrNotifications.cache(this@MainActivity,data.optJSONArray("alerts"))}
+                    .onFailure{reminderError=it.message?.take(100)?:"Unable to sync reminders."}
+                renderReminderCards();settingsAlertRefresh?.invoke()
+            }
+        }
+    }
+    private fun renderReminderCards(){
+        if(!::reminderBox.isInitialized||!loggedIn)return
+        reminderBox.removeAllViews()
+        val card=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
+        card.addView(txt("Upcoming alerts",15f,ink,true));space(card,5)
+        if(reminderFetchedAt>0L)card.addView(txt("Last sync: "+SimpleDateFormat("dd MMM, HH:mm",Locale.US).apply{timeZone=OsrReminderRules.zone}.format(Date(reminderFetchedAt))+" IST",11f,muted))
+        val alerts=jsonRows(reminderData.optJSONArray("alerts")).filter{
+            val days=OsrReminderRules.daysUntil(it.optString("date"))?:it.optInt("days_remaining",999)
+            val type=OsrReminderRules.type(it.optString("type"))
+            days in 0..3&&type in setOf("emi","due","statement","order_delivery","bank_statement")
+        }.sortedBy{it.optString("date")}
+        fun alertRow(parent:LinearLayout,a:JSONObject){
+            val days=OsrReminderRules.daysUntil(a.optString("date"))?:a.optInt("days_remaining",0)
+            val subtitle=when(days){0->"Today";1->"1 day left";else->"$days days left"}
+            val line=column().apply{setPadding(0,dp(8),0,dp(8))}
+            val upper=row()
+            upper.addView(txt(a.optString("title","Reminder"),13f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+            upper.addView(txt(subtitle,12f,if(days==0)amber else gold,true));line.addView(upper)
+            val body=a.optString("body")
+            if(body.isNotBlank())line.addView(txt(body,12f,muted).apply{setPadding(0,dp(3),0,0)})
+            if(a.optString("type")=="emi"&&a.optString("window_end").isNotBlank()){
+                val end=OsrReminderRules.daysUntil(a.optString("window_end"))
+                if(end!=null&&end>=0)line.addView(txt("Reminder window ends in $end days",12f,muted))
+            }
+            if(a.has("close_days")&&!a.isNull("close_days")){
+                val left=a.optInt("close_days",-1)
+                if(left>=0)line.addView(txt("EMI closure: $left days remaining",12f,muted))
+            }
+            parent.addView(line);parent.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        }
+        if(alerts.isEmpty())card.addView(txt(when{reminderLoading->"Syncing reminders…";reminderError.isNotBlank()->"Reminders unavailable. Open Settings to retry.";else->"No upcoming alerts in the next 3 days."},12f,muted))
+        alerts.take(5).forEach{alertRow(card,it)}
+        if(alerts.size>5){space(card,5);card.addView(button("View all ${alerts.size} reminders",false).apply{setOnClickListener{
+            showTapDialog("Upcoming alerts","clock","Next 3 days"){body,_->alerts.forEach{alertRow(body,it)}}
+        }},LinearLayout.LayoutParams(-1,dp(40)))}
+        val bankRows=jsonRows(reminderData.optJSONArray("cash_deposits")).filter{tracksBank(it.optString("id").ifBlank{it.optString("name")})}
+        if(bankRows.isNotEmpty()){
+            space(card,10);card.addView(txt("Cash deposit limit",14f,ink,true))
+            val today=Calendar.getInstance(OsrReminderRules.zone)
+            val remainingDays=today.getActualMaximum(Calendar.DAY_OF_MONTH)-today.get(Calendar.DAY_OF_MONTH)+1
+            bankRows.forEach{b->
+                val count=b.optInt("count",0);val left=(3-count).coerceAtLeast(0)
+                card.addView(txt(b.optString("name","Bank account")+" · $count / 3 deposits",13f,ink,true).apply{setPadding(0,dp(8),0,0)})
+                card.addView(txt("$left remaining · monthly reset in $remainingDays days",12f,if(left==0)red else muted))
+                card.addView(ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=3;progress=count.coerceIn(0,3);progressTintList=android.content.res.ColorStateList.valueOf(if(left==0)red else gold)},LinearLayout.LayoutParams(-1,dp(6)))
+            }
+        }
+        reminderBox.addView(card);space(reminderBox,10)
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==941){
+            val allowed=OsrNotifications.permitted(this)
+            OsrNotifications.setEnabled(this,allowed)
+            notificationSwitch?.isChecked=allowed
+            if(allowed)refreshReminders(force=true)else toast("Notification permission not granted.")
+        }
     }
     private fun finishPullRefresh(){pullRefreshing=false;pullStatus?.visibility=View.GONE}
     private fun fail(e:Exception){
@@ -960,7 +1134,7 @@ class MainActivity: Activity() {
                 runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){
                     dashboard=data;fullDashboard=!data.optBoolean("legacy");if(fullDashboard)cacheKey=key
                     rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;finishPullRefresh();progress.visibility=View.GONE;add.isEnabled=true
-                    renderDashboard();display()
+                    renderDashboard();display();refreshReminders()
                 }}
             }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;display();fail(e)}}}
         }
@@ -1853,7 +2027,7 @@ class MainActivity: Activity() {
                     if(!isDestroyed){
                         busy(false)
                         result.fold(
-                            onSuccess={message->dialog.dismiss();toast(if(deleting)"Deleted" else message);loadSection()},
+                            onSuccess={message->dialog.dismiss();toast(if(deleting)"Deleted" else message);loadSection();refreshReminders(force=true)},
                             onFailure={error->
                                 if(error is SessionExpired)dialog.dismiss()
                                 fail(error as? Exception ?: Exception("Unable to complete the request.",error))
