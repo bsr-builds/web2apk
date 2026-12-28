@@ -587,6 +587,7 @@ class MainActivity: Activity() {
         panel.addView(card);renderUpdateControls()
     }
     private fun showLogin(){
+        val appVersion=updater.currentVersion()
         pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
@@ -602,7 +603,7 @@ class MainActivity: Activity() {
         top.addView(left,LinearLayout.LayoutParams(dp(60),-1))
         val middle=column().apply{gravity=Gravity.CENTER}
         middle.addView(loginText("Order Management System",if(compact)rem else 19.5f,white,true))
-        middle.addView(loginText("Version 8.7 - Enhanced Edition",9.1f,white).apply{alpha=0.8f})
+        middle.addView(loginText("App version "+appVersion,9.1f,white).apply{alpha=0.8f})
         top.addView(middle,LinearLayout.LayoutParams(0,-1,1f));top.addView(View(this),LinearLayout.LayoutParams(dp(60),-1))
         pageColumn.addView(top,LinearLayout.LayoutParams(-1,dp(80)))
         val main=column().apply{gravity=Gravity.CENTER;setPadding(dp(10),dp(15),dp(10),dp(15))}
@@ -618,7 +619,7 @@ class MainActivity: Activity() {
         space(banner,15)
         banner.addView(loginText("WELCOME BACK!",if(compact)19.5f else 23.4f,white,true).apply{letterSpacing=0.09f})
         space(banner,10)
-        banner.addView(loginText("OMS v8.7 Enhanced",11.05f,white,true).apply{background=rounded(0x33ffffff,20);setPadding(dp(15),dp(5),dp(15),dp(5))})
+        banner.addView(loginText("OSR v"+appVersion,11.05f,white,true).apply{background=rounded(0x33ffffff,20);setPadding(dp(15),dp(5),dp(15),dp(5))})
         card.addView(banner)
         val panel=column().apply{setPadding(dp(if(compact)20 else 30),dp(if(compact)30 else 40),dp(if(compact)20 else 30),dp(if(compact)30 else 40))}
         card.addView(panel,LinearLayout.LayoutParams(-1,-2))
@@ -650,7 +651,7 @@ class MainActivity: Activity() {
         val security=android.text.SpannableString("Security Notice: Your session will expire after 15 minutes of inactivity for security purposes.").apply{setSpan(android.text.style.StyleSpan(Typeface.BOLD),0,16,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
         noticeBody.addView(txt("",11.7f,if(appearance.dark)0xffbfdbfe.toInt() else 0xff1976d2.toInt()).apply{text=security;includeFontPadding=false;setLineSpacing(dp(2).toFloat(),1f)},LinearLayout.LayoutParams(0,-2,1f))
         notice.addView(noticeBody,LinearLayout.LayoutParams(0,-2,1f));panel.addView(notice,LinearLayout.LayoutParams(-1,-2))
-        val footer=loginText("© "+today.get(Calendar.YEAR)+" Order Management System v8.7 - Enhanced Edition",11f,white).apply{background=gradient();setPadding(dp(8),0,dp(8),0)}
+        val footer=loginText("© "+today.get(Calendar.YEAR)+" Order Management System v"+appVersion,11f,white).apply{background=gradient();setPadding(dp(8),0,dp(8),0)}
         pageColumn.addView(footer,LinearLayout.LayoutParams(-1,dp(60)))
         var submitting=false
         fun validate(f:LoginField,valid:Boolean,message:String):Boolean{
