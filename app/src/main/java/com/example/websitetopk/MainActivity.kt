@@ -1402,32 +1402,47 @@ class MainActivity: Activity() {
     }
     private fun confirmDeleteAttachment(viewer:OsrAttachmentPreview,section:Section,key:String,link:String,name:String,onDeleted:(()->Unit)?){
         if(!loggedIn||isDestroyed||formBlocker!=null)return
-        val confirmation=AlertDialog.Builder(this).setTitle("Delete uploaded file?")
-            .setMessage(name+"\n\nOnly this attachment will be removed. The order/payment/account record will remain.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Delete",null).create()
-        confirmation.setOnShowListener{
-            confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                if(!loggedIn||isDestroyed||formBlocker!=null)return@setOnClickListener
-                confirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
-                confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
-                confirmation.setCancelable(false);confirmation.setCanceledOnTouchOutside(false)
-                showFormBlocker(confirmation,"DELETING FILE...","Please wait while the uploaded file is removed.")
-                executor.execute{
-                    val result=runCatching{api.deleteAttachment(section,key,link)}
-                    runOnUiThread{
-                        if(isDestroyed)return@runOnUiThread
-                        hideFormBlocker();confirmation.dismiss()
-                        result.fold(onSuccess={message->
-                            viewer.close();onDeleted?.invoke();toast(message);if(loggedIn)loadSection()
-                        },onFailure={error->
-                            if(error is SessionExpired)viewer.close()
-                            fail(error as? Exception?:Exception("Unable to delete attachment.",error))
-                        })
-                    }
+        val confirmation=android.app.Dialog(this)
+        confirmation.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val shell=column().apply{background=rounded(surface,16);clipToOutline=true}
+        val header=sectionHeader("DELETE UPLOADED FILE","file")
+        val close=button("×",false).apply{contentDescription="Close delete form";background=rounded(Color.TRANSPARENT,6);setTextColor(white);setOnClickListener{confirmation.dismiss()}}
+        header.addView(close,LinearLayout.LayoutParams(dp(40),dp(42)));shell.addView(header)
+        val body=column().apply{setPadding(dp(16),dp(16),dp(16),dp(18))}
+        val fileCard=row().apply{background=panelBg(10);setPadding(dp(10),dp(10),dp(10),dp(10))}
+        fileCard.addView(ImageView(this).apply{setImageDrawable(icon(if(name.endsWith(".pdf",true))"pdf" else "image",gold,24));scaleType=ImageView.ScaleType.CENTER_INSIDE},LinearLayout.LayoutParams(dp(40),dp(40)).apply{rightMargin=dp(8)})
+        fileCard.addView(txt(name,13f,ink,true).apply{maxLines=4;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+        body.addView(fileCard);space(body,13)
+        body.addView(txt("Remove this uploaded file?",15f,ink,true));space(body,6)
+        body.addView(txt("Only this attachment will be removed. The order, payment or account record and its other files will remain.",13f,muted).apply{setLineSpacing(dp(2).toFloat(),1f)})
+        shell.addView(body)
+        shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        val footer=row().apply{gravity=Gravity.END;setPadding(dp(12),dp(10),dp(12),dp(12))}
+        val cancel=button("Cancel",false).apply{background=fieldBackground();setTextColor(muted);setOnClickListener{confirmation.dismiss()}}
+        val remove=button("Delete file").apply{background=rounded(accent,8)}
+        footer.addView(cancel,LinearLayout.LayoutParams(0,dp(44),1f).apply{rightMargin=dp(8)})
+        footer.addView(remove,LinearLayout.LayoutParams(0,dp(44),1f));shell.addView(footer)
+        remove.setOnClickListener{
+            if(!loggedIn||isDestroyed||formBlocker!=null)return@setOnClickListener
+            remove.isEnabled=false;cancel.isEnabled=false;close.isEnabled=false
+            confirmation.setCancelable(false);confirmation.setCanceledOnTouchOutside(false)
+            showFormBlocker(confirmation,"DELETING FILE...","Please wait while the uploaded file is removed.")
+            executor.execute{
+                val result=runCatching{api.deleteAttachment(section,key,link)}
+                runOnUiThread{
+                    if(isDestroyed)return@runOnUiThread
+                    hideFormBlocker();confirmation.dismiss()
+                    result.fold(onSuccess={message->
+                        viewer.close();onDeleted?.invoke();toast(message);if(loggedIn)loadSection()
+                    },onFailure={error->
+                        if(error is SessionExpired)viewer.close()
+                        fail(error as? Exception?:Exception("Unable to delete attachment.",error))
+                    })
                 }
             }
         }
-        confirmation.show()
+        confirmation.setContentView(shell);confirmation.show()
+        confirmation.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);addFlags(WindowManager.LayoutParams.FLAG_SECURE);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(500)),ViewGroup.LayoutParams.WRAP_CONTENT)}
     }
     private fun attachmentName(a:JSONObject,fallback:String):String=
         OsrAttachmentNames.stored(a.optString("filename").ifBlank{a.optString("path").substringAfterLast('/')}.ifBlank{a.optString("name")}.ifBlank{fallback})
