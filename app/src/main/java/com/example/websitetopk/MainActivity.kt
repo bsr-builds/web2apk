@@ -1403,7 +1403,7 @@ class MainActivity: Activity() {
     private fun confirmDeleteAttachment(viewer:OsrAttachmentPreview,section:Section,key:String,link:String,name:String,onDeleted:(()->Unit)?){
         if(!loggedIn||isDestroyed||formBlocker!=null)return
         val confirmation=android.app.Dialog(this)
-        confirmation.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        confirmation.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val shell=column().apply{background=rounded(surface,16);clipToOutline=true}
         val header=sectionHeader("DELETE UPLOADED FILE","file")
         val close=button("×",false).apply{contentDescription="Close delete form";background=rounded(Color.TRANSPARENT,6);setTextColor(white);setOnClickListener{confirmation.dismiss()}}
