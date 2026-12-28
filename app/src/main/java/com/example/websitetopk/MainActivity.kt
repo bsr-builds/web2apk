@@ -1398,7 +1398,7 @@ class MainActivity: Activity() {
                 badge.addView(badgeIcon,FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER))
                 rowCard.addView(badge,LinearLayout.LayoutParams(dp(44),dp(44)).apply{rightMargin=dp(9)})
                 val detail=column().apply{gravity=Gravity.CENTER_VERTICAL}
-                detail.addView(txt(name,12f,ink,true).apply{setLineSpacing(dp(2).toFloat(),1f);maxLines=6;ellipsize=android.text.TextUtils.TruncateAt.END})
+                detail.addView(txt(name,12f,ink,true).apply{setLineSpacing(0f,1f);letterSpacing=0f;maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END})
                 space(detail,3);detail.addView(txt(type,11f,muted))
                 rowCard.addView(detail,LinearLayout.LayoutParams(0,-2,1f))
                 rowCard.addView(button("View",false).apply{
@@ -1430,8 +1430,7 @@ class MainActivity: Activity() {
         summary.text=IndianNumbers.units(filtered.size.toString())
         val heading=row().apply{setBackgroundColor(tableHeader)}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))}
-        val hasFileActions=active.key in setOf("orders","bill_payments","credit_cards")
-        val actionWidth=if(hasFileActions)170 else 94
+        val actionWidth=184
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(actionWidth),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
             val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
@@ -1450,15 +1449,14 @@ class MainActivity: Activity() {
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{showCellDetail(c.t,v,sectionTitle())}
                 tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
-            val actions=row()
-            actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(84),dp(42)))
-            if(hasFileActions){
-                val attached=obj.optJSONArray(if(active.key=="orders")"files" else if(active.key=="bill_payments")"screenshots" else "statement")
-                actions.addView(button("View",false).apply{
-                    contentDescription="View uploaded files";isEnabled=attached!=null&&attached.length()>0
-                    setOnClickListener{openRecordAttachments(active,obj,attached)}
-                },LinearLayout.LayoutParams(dp(82),dp(42)))
-            }
+            val actions=row().apply{gravity=Gravity.CENTER;setPadding(dp(3),0,dp(3),0)}
+            val section=active;val key=value(obj,section.id)
+            actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank();setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
+            actions.addView(button("Delete",false).apply{
+                setTextColor(red);background=rounded(if(appearance.dark)0xff46232d.toInt() else 0xffffedf1.toInt(),6)
+                contentDescription="Delete selected record";isEnabled=key.isNotBlank()
+                setOnClickListener{confirmDeleteRow(section,key)}
+            },LinearLayout.LayoutParams(dp(88),dp(42)).apply{leftMargin=dp(5)})
             tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
@@ -1466,6 +1464,29 @@ class MainActivity: Activity() {
         tableScroll.post{tableScroll.scrollTo(offset,0)}
         pages.text=if(loading)"Loading…" else if(loadError)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
         prev.isEnabled=page>0&&!loading;next.isEnabled=last<filtered.size&&!loading
+    }
+    private fun confirmDeleteRow(section:Section,key:String){
+        if(!loggedIn||!ready||loading||key.isBlank()||formBlocker!=null)return
+        val confirmation=AlertDialog.Builder(this).setTitle("Delete this record?")
+            .setMessage(if(section.key in listOf("bank_accounts","credit_cards","orders"))"This can also remove related payments, deposits or uploaded files. This cannot be undone in the app." else "This permanently deletes the selected record.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Delete",null).create()
+        confirmation.setOnShowListener{
+            confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                if(!loggedIn||!ready||loading||formBlocker!=null)return@setOnClickListener
+                confirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
+                confirmation.setCancelable(false)
+                showFormBlocker(confirmation,"DELETING...","Please wait while we delete the record")
+                executor.execute{
+                    val result=runCatching{api.mutate(section,"delete",key,emptyMap(),emptyMap())}
+                    runOnUiThread{
+                        if(isDestroyed)return@runOnUiThread
+                        hideFormBlocker();confirmation.dismiss()
+                        result.fold(onSuccess={toast("Deleted");if(loggedIn)loadSection()},onFailure={fail(it as? Exception?:Exception("Unable to delete record.",it))})
+                    }
+                }
+            }
+        }
+        confirmation.show()
     }
     private fun openForm(key:String?){
         if(!loggedIn)return
@@ -1591,7 +1612,7 @@ class MainActivity: Activity() {
                         }
                         val message=if(name=="pdfs")
                             "Create one visual PDF. All pages are retained; text, links, forms and signatures may be flattened. Originals are unchanged."
-                            else "Create one JPG in selection order. Originals are unchanged."
+                            else "Create one JPG in selection order. Vertical merge uses equal widths and preserves aspect ratios. Originals are unchanged."
                         AlertDialog.Builder(this@MainActivity).setTitle("Merge ${uris.size} files").setMessage(message)
                             .setNegativeButton("Cancel",null)
                             .setNeutralButton("Horizontal"){_,_->merge(AttachmentLayout.Direction.HORIZONTAL)}
@@ -1651,7 +1672,7 @@ class MainActivity: Activity() {
                     if(OsrAttachmentPreview.isDriveLink(link)){
                         val filename=attachmentName(a,if(name=="pdfs")"PDF "+(i+1) else "Screenshot "+(i+1))
                         val line=row().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
-                        line.addView(txt(filename,12f,ink).apply{maxLines=5},LinearLayout.LayoutParams(0,-2,1f))
+                        line.addView(txt(filename,12f,ink).apply{maxLines=3;letterSpacing=0f;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
                         line.addView(button("View",false).apply{setOnClickListener{previewAttachment(filename,link=link)}},LinearLayout.LayoutParams(dp(76),dp(40)))
                         parent.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(4)})
                     }

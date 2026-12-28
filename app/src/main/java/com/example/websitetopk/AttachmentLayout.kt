@@ -12,23 +12,41 @@ internal object AttachmentLayout {
     fun plan(sizes:List<Size>,direction:Direction,maxEdge:Int,maxPixels:Long):Strip {
         require(sizes.isNotEmpty()&&sizes.all{it.width>0&&it.height>0}){"File has an invalid page or image size."}
         require(maxEdge>0&&maxPixels>0)
-        val vertical=direction==Direction.VERTICAL
-        val rawWidth=if(vertical)sizes.maxOf{it.width}.toLong() else sizes.sumOf{it.width.toLong()}
-        val rawHeight=if(vertical)sizes.sumOf{it.height.toLong()} else sizes.maxOf{it.height}.toLong()
+        if(direction==Direction.VERTICAL){
+            return verticalSheets(listOf(sizes),maxEdge,maxPixels).single()
+        }
+        val rawWidth=sizes.sumOf{it.width.toLong()}
+        val rawHeight=sizes.maxOf{it.height}.toLong()
         val scale=minOf(1.0,maxEdge.toDouble()/rawWidth,maxEdge.toDouble()/rawHeight,
             sqrt(maxPixels.toDouble()/rawWidth.toDouble()/rawHeight.toDouble()))
         val resized=sizes.map{Size(floor(it.width*scale).toInt().coerceAtLeast(1),floor(it.height*scale).toInt().coerceAtLeast(1))}
-        val width=if(vertical)resized.maxOf{it.width} else resized.sumOf{it.width}
-        val height=if(vertical)resized.sumOf{it.height} else resized.maxOf{it.height}
+        val width=resized.sumOf{it.width}
+        val height=resized.maxOf{it.height}
         require(width<=maxEdge&&height<=maxEdge&&width.toLong()*height<=maxPixels){"Combined layout is too large. Merge fewer files."}
         var offset=0
-        val spots=resized.map{size->
-            val spot=if(vertical)Placement((width-size.width)/2,offset,size.width,size.height)
-            else Placement(offset,(height-size.height)/2,size.width,size.height)
-            offset+=if(vertical)size.height else size.width
-            spot
-        }
+        val spots=resized.map{size->Placement(offset,(height-size.height)/2,size.width,size.height).also{offset+=size.width}}
         return Strip(width,height,spots)
+    }
+    /** A common output width on every vertical strip/sheet, with proportional height for every source. */
+    fun verticalSheets(groups:List<List<Size>>,maxEdge:Int,maxPixels:Long):List<Strip>{
+        require(groups.isNotEmpty()&&groups.all{it.isNotEmpty()&&it.all{size->size.width>0&&size.height>0}}){"Invalid page dimensions."}
+        require(maxEdge>0&&maxPixels>0)
+        val nominalWidth=groups.flatten().maxOf{it.width}
+        val tallestRatio=groups.maxOf{g->g.sumOf{it.height.toDouble()/it.width}}
+        var width=floor(minOf(nominalWidth.toDouble(),maxEdge.toDouble(),maxEdge/tallestRatio,
+            sqrt(maxPixels.toDouble()/tallestRatio))).toInt().coerceAtLeast(1)
+        fun height(s:Size,w:Int)=floor(s.height.toDouble()*w/s.width).toLong().coerceAtLeast(1)
+        fun valid(w:Int)=groups.all{g->val h=g.sumOf{height(it,w)};h<=maxEdge&&h*w<=maxPixels}
+        while(width>1&&!valid(width))width--
+        require(valid(width)){"Combined layout is too large. Merge fewer files."}
+        return groups.map{group->
+            var offset=0
+            val spots=group.map{size->
+                val h=height(size,width).toInt()
+                Placement(0,offset,width,h).also{offset+=h}
+            }
+            Strip(width,offset,spots)
+        }
     }
     fun <T> append(current:List<T>,incoming:List<T>,limit:Int):List<T> {
         val combined=(current+incoming).distinct()

@@ -8,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
@@ -139,7 +138,10 @@ internal object OsrAttachmentMerge {
             sources.zip(layout.placements).forEach{(source,spot)->
                 interrupted()
                 val bitmap=decode(source,spot)
-                try{canvas.drawBitmap(bitmap,null,Rect(spot.left,spot.top,spot.left+spot.width,spot.top+spot.height),paint)}
+                try{val ratio=minOf(spot.width.toFloat()/bitmap.width,spot.height.toFloat()/bitmap.height)
+                    val w=bitmap.width*ratio;val h=bitmap.height*ratio
+                    val left=spot.left+(spot.width-w)/2f;val top=spot.top+(spot.height-h)/2f
+                    canvas.drawBitmap(bitmap,null,android.graphics.RectF(left,top,left+w,top+h),paint)}
                 finally{bitmap.recycle()}
             }
             output.outputStream().use{out->require(merged.compress(Bitmap.CompressFormat.JPEG,94,out)){"Cannot save merged screenshot."}}
@@ -171,9 +173,13 @@ internal object OsrAttachmentMerge {
         val doc=PdfDocument()
         try{
             val paint=Paint(Paint.FILTER_BITMAP_FLAG)
-            pages.chunked(PDF_PAGES_PER_SHEET).forEachIndexed{index,group->
+            val groups=pages.chunked(PDF_PAGES_PER_SHEET)
+            val sizes=groups.map{group->group.map{AttachmentLayout.Size(it.width,it.height)}}
+            val layouts=if(direction==AttachmentLayout.Direction.VERTICAL) AttachmentLayout.verticalSheets(sizes,2400,4_000_000L)
+                else sizes.map{AttachmentLayout.plan(it,direction,2400,4_000_000L)}
+            groups.forEachIndexed{index,group->
                 interrupted()
-                val layout=AttachmentLayout.plan(group.map{AttachmentLayout.Size(it.width,it.height)},direction,2400,4_000_000L)
+                val layout=layouts[index]
                 val page=doc.startPage(PdfDocument.PageInfo.Builder(layout.width,layout.height,index+1).create())
                 val sheetBitmaps=mutableListOf<Bitmap>()
                 try{
@@ -191,10 +197,14 @@ internal object OsrAttachmentMerge {
                         run{
                             bitmap.eraseColor(Color.WHITE)
                             openPdf(source.file).use{pdf->pdf.openPage(source.index).use{src->
-                                val transform=Matrix().apply{setScale(width.toFloat()/src.width,height.toFloat()/src.height)}
+                                val uniform=minOf(width.toFloat()/src.width,height.toFloat()/src.height)
+                                val transform=Matrix().apply{setScale(uniform,uniform);postTranslate((width-src.width*uniform)/2f,(height-src.height*uniform)/2f)}
                                 src.render(bitmap,null,transform,PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
                             }}
-                            page.canvas.drawBitmap(bitmap,null,Rect(spot.left,spot.top,spot.left+spot.width,spot.top+spot.height),paint)
+                            val fit=minOf(spot.width.toFloat()/bitmap.width,spot.height.toFloat()/bitmap.height)
+                            val w=bitmap.width*fit;val h=bitmap.height*fit
+                            val left=spot.left+(spot.width-w)/2f;val top=spot.top+(spot.height-h)/2f
+                            page.canvas.drawBitmap(bitmap,null,android.graphics.RectF(left,top,left+w,top+h),paint)
                         }
                     }
                 }finally{try{doc.finishPage(page)}finally{sheetBitmaps.forEach{it.recycle()}}}

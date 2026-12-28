@@ -148,11 +148,15 @@ internal class OsrAttachmentPreview(
     private fun renderPage(f:File,index:Int):Bitmap=pdf(f){renderer->
         require(index in 0 until renderer.pageCount){"Invalid page."}
         renderer.openPage(index).use{page->
-            val scale=(2200.0/max(page.width,page.height)).coerceAtMost(4.0)
-            val w=(page.width*scale).roundToInt().coerceIn(1,2200);val h=(page.height*scale).roundToInt().coerceIn(1,2200)
+            val scale=minOf(4.0,2200.0/page.width,8192.0/page.height,sqrt(8_000_000.0/page.width/page.height))
+            val w=(page.width*scale).roundToInt().coerceIn(1,2200);val h=(page.height*scale).roundToInt().coerceIn(1,8192)
             Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888).apply{
                 eraseColor(Color.WHITE)
-                try{page.render(this,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)}catch(e:Exception){recycle();throw e}
+                try{
+                    val uniform=minOf(w.toFloat()/page.width,h.toFloat()/page.height)
+                    val transform=Matrix().apply{setScale(uniform,uniform);postTranslate((w-page.width*uniform)/2f,(h-page.height*uniform)/2f)}
+                    page.render(this,null,transform,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }catch(e:Exception){recycle();throw e}
             }
         }
     }
@@ -208,6 +212,20 @@ internal class OsrAttachmentPreview(
         if(uri==null||closed){downloadResult(false,"Download cancelled.");return}
         worker.execute{runCatching{copyOriginal(uri)}.onSuccess{downloadResult(true,"File downloaded.")}.onFailure{downloadResult(false,"Unable to save file.")}}
     }
+    private fun zoomBar(onZoom:(Float,Boolean)->Unit):LinearLayout{
+        val bar=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(dp(6),dp(4),dp(6),dp(5))}
+        bar.addView(control("−"){onZoom(.8f,false)}.apply{contentDescription="Zoom out"},LinearLayout.LayoutParams(0,dp(42),1f))
+        bar.addView(control("Fit width"){onZoom(1f,true)},LinearLayout.LayoutParams(0,dp(42),1.6f).apply{leftMargin=dp(4);rightMargin=dp(4)})
+        bar.addView(control("+"){onZoom(1.25f,false)}.apply{contentDescription="Zoom in"},LinearLayout.LayoutParams(0,dp(42),1f))
+        return bar
+    }
+    private fun zoomPages(list:ListView,factor:Float,reset:Boolean){
+        val adapter=pageAdapter?:return
+        val old=adapter.zoom;val next=if(reset)1f else (old*factor).coerceIn(.5f,3f)
+        val first=list.firstVisiblePosition;val offset=list.getChildAt(0)?.top?:0
+        adapter.zoom=next;adapter.notifyDataSetChanged()
+        list.setSelectionFromTop(first,(offset*next/old).roundToInt())
+    }
     /** Use content from the picker or an already-shared Drive file, never account cookies. */
     fun show(name:String,local:Uri?=null,driveLink:String?=null,undoAction:(()->Unit)?=null,removeAction:(()->Unit)?=null){
         if(activity.isDestroyed||activity.isFinishing)return
@@ -215,7 +233,7 @@ internal class OsrAttachmentPreview(
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val shell=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(0xff101923.toInt())}
         val header=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(5),dp(8),dp(5));setBackgroundColor(accent)}
-        val title=text(name,14f).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
+        val title=text(name,12f).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;maxLines=2;letterSpacing=0f;ellipsize=android.text.TextUtils.TruncateAt.END}
         header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
         val download=control("↓"){downloadOriginal()}.apply{
             contentDescription="Download original file";isEnabled=false
@@ -250,6 +268,7 @@ internal class OsrAttachmentPreview(
         shell.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
         val pageLabel=text("",12f).apply{visibility=View.GONE;setPadding(0,dp(5),0,dp(5))}
         shell.addView(pageLabel)
+        shell.addView(zoomBar{factor,reset->if(fileIsPdf)zoomPages(pages,factor,reset)else if(reset)image.resetZoom()else image.zoomBy(factor)})
         onDownloadFinished={download.isEnabled=readyFile&&!downloading;download.text=if(downloading)"…"else "↓"}
         dialog.setContentView(shell)
         dialog.setOnDismissListener{
@@ -331,6 +350,7 @@ internal class OsrAttachmentPreview(
         val message=text("Preparing preview…").apply{setPadding(dp(16),dp(12),dp(16),dp(12))}
         frame.addView(message,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
         shell.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
+        shell.addView(zoomBar{factor,reset->zoomPages(list,factor,reset)})
         dialog.setContentView(shell)
         dialog.setOnDismissListener{
             closed=true;activeDialog=null;list.adapter=null;pageAdapter?.clear();pageAdapter=null
@@ -381,7 +401,8 @@ internal class OsrAttachmentPreview(
 
     /** Lazily renders visible pages; ListView scrolls a long page and then subsequent pages without a page button. */
     private inner class ContinuousPdfAdapter(private val ratios:List<Double>,private val gap:Int,private val labels:List<String>?=null,private val renderer:(Int)->Bitmap):BaseAdapter(){
-        private val viewportWidth=(activity.resources.displayMetrics.widthPixels-gap*2).coerceAtLeast(1)
+        var zoom=1f
+        private val defaultViewport=(activity.resources.displayMetrics.widthPixels-gap*2).coerceAtLeast(1)
         private val cache=object:LruCache<Int,Bitmap>(24*1024*1024){override fun sizeOf(key:Int,value:Bitmap)=value.allocationByteCount}
         private inner class Holder(val root:LinearLayout,val label:TextView,val scroller:HorizontalScrollView,val image:ImageView){
             var job:Future<*>?=null;var index=-1
@@ -393,17 +414,18 @@ internal class OsrAttachmentPreview(
         override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View{
             val holder=convertView?.tag as? Holder ?:run{
                 val row=HorizontalScrollView(activity).apply{isFillViewport=false;setPadding(gap,gap/2,gap,gap/2);isHorizontalScrollBarEnabled=true}
-                val iv=ImageView(activity).apply{scaleType=ImageView.ScaleType.FIT_XY;setBackgroundColor(Color.WHITE)}
+                val iv=ImageView(activity).apply{scaleType=ImageView.ScaleType.FIT_CENTER;setBackgroundColor(Color.WHITE)}
                 row.addView(iv)
                 val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL}
-                val label=text("",12f).apply{gravity=Gravity.START;setPadding(gap,gap, gap,0)}
+                val label=text("",12f).apply{gravity=Gravity.START;letterSpacing=0f;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(gap,gap,gap,0)}
                 root.addView(label,LinearLayout.LayoutParams(-1,-2));root.addView(row,LinearLayout.LayoutParams(-1,-2))
                 Holder(root,label,row,iv).also{root.tag=it}
             }
             holder.job?.cancel(false);holder.index=position
-            val w=viewportWidth
+            val viewport=if(parent.width>gap*2)parent.width-gap*2 else defaultViewport
+            val w=(viewport*zoom).roundToInt().coerceAtLeast(1)
             val h=(w*ratios[position]).roundToInt().coerceAtLeast(1)
-            holder.image.layoutParams=FrameLayout.LayoutParams(w,h)
+            holder.image.layoutParams=FrameLayout.LayoutParams(w,h,if(w<viewport)Gravity.CENTER_HORIZONTAL else Gravity.LEFT)
             holder.label.visibility=if(labels==null)View.GONE else View.VISIBLE
             holder.label.text=labels?.get(position).orEmpty()
             holder.image.contentDescription=labels?.get(position)?:"PDF page "+(position+1)
