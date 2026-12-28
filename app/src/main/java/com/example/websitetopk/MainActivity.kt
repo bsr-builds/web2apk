@@ -122,6 +122,16 @@ private class OsrApi(private val activity: Activity) {
         }
         return result
     }
+    fun deleteAttachment(section:Section,key:String,link:String):String{
+        require(section.key in setOf("orders","bill_payments","bank_accounts","credit_cards")&&key.isNotBlank()&&OsrAttachmentPreview.isDriveLink(link))
+        val c=open("/api/native/v1/records/"+section.key+"/attachment-delete?key="+enc(key),"POST")
+        try{
+            val data=("link="+enc(link)).toByteArray(Charsets.UTF_8)
+            c.doOutput=true;c.setRequestProperty("Content-Type","application/x-www-form-urlencoded");c.setFixedLengthStreamingMode(data.size)
+            c.outputStream.use{it.write(data)}
+            return read(c).optString("message","Attachment deleted.")
+        }finally{c.disconnect()}
+    }
     fun mutate(section:Section,action:String,key:String?,fields:Map<String,String>,files:Map<String,List<Uri>>):String{
         // Validate all local attachments before opening the server write request.
         val uploads=prepareUploads(files)
@@ -1206,10 +1216,44 @@ class MainActivity: Activity() {
         "credit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_limit","Card Limit (₹)",130,true,true),Col("card_number","Card Number"),Col("statement_date","Stmt / Due",170),Col("total_payments","Total Payments",145,true,true),Col("payment_count","Payment Count",125),Col("status","Status"),Col("statement","Statement",135),Col("updated_at","Updated At",140))
         else->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Holder",135),Col("card_number","Card #",115),Col("debit_by","Debit By",190),Col("transaction_id","Reference #",150),Col("app_name","App"),Col("order_id","Order ID",140),Col("payment_amount","Amount (₹)",130,true,true),Col("screenshots","Screenshots",130),Col("payment_date","Date",130,false,true))
     }
-    private fun previewAttachment(name:String,local:Uri?=null,link:String?=null){
+    private fun previewAttachment(name:String,local:Uri?=null,link:String?=null,section:Section?=null,key:String?=null,onDeleted:(()->Unit)?=null){
         if(!loggedIn||isDestroyed)return
         activeAttachmentPreview?.close()
-        activeAttachmentPreview=OsrAttachmentPreview(this,accent,uiFont()).also{it.show(name,local,link)}
+        val viewer=OsrAttachmentPreview(this,accent,uiFont())
+        activeAttachmentPreview=viewer
+        val remove:(()->Unit)?=if(local==null&&link!=null&&section!=null&&!key.isNullOrBlank()&&section.key in setOf("orders","bill_payments","bank_accounts","credit_cards")){
+            {confirmDeleteAttachment(viewer,section,key,link,name,onDeleted)}
+        }else null
+        viewer.show(name,local,link,deleteAction=remove)
+    }
+    private fun confirmDeleteAttachment(viewer:OsrAttachmentPreview,section:Section,key:String,link:String,name:String,onDeleted:(()->Unit)?){
+        if(!loggedIn||isDestroyed||formBlocker!=null)return
+        val confirmation=AlertDialog.Builder(this).setTitle("Delete uploaded file?")
+            .setMessage(name+"\n\nOnly this attachment will be removed. The order/payment/account record will remain.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Delete",null).create()
+        confirmation.setOnShowListener{
+            confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                if(!loggedIn||isDestroyed||formBlocker!=null)return@setOnClickListener
+                confirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
+                confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
+                confirmation.setCancelable(false);confirmation.setCanceledOnTouchOutside(false)
+                showFormBlocker(confirmation,"DELETING FILE...","Please wait while the uploaded file is removed.")
+                executor.execute{
+                    val result=runCatching{api.deleteAttachment(section,key,link)}
+                    runOnUiThread{
+                        if(isDestroyed)return@runOnUiThread
+                        hideFormBlocker();confirmation.dismiss()
+                        result.fold(onSuccess={message->
+                            viewer.close();onDeleted?.invoke();toast(message);if(loggedIn)loadSection()
+                        },onFailure={error->
+                            if(error is SessionExpired)viewer.close()
+                            fail(error as? Exception?:Exception("Unable to delete attachment.",error))
+                        })
+                    }
+                }
+            }
+        }
+        confirmation.show()
     }
     private fun attachmentName(a:JSONObject,fallback:String):String=
         OsrAttachmentNames.stored(a.optString("filename").ifBlank{a.optString("path").substringAfterLast('/')}.ifBlank{a.optString("name")}.ifBlank{fallback})
@@ -1223,7 +1267,7 @@ class MainActivity: Activity() {
             "credit_cards"->"Credit card statement"
             else->null
         }.orEmpty()
-        openLinks(summary,context)
+        openLinks(summary,context,section,value(record,section.id))
     }
     /** A shared, themed tap-open modal. Short content stays compact; long content scrolls. */
     private fun openTableFilters(section:String,title:String,source:List<JSONObject>,onApply:()->Unit){
@@ -1379,7 +1423,7 @@ class MainActivity: Activity() {
             body.addView(card,LinearLayout.LayoutParams(-1,-2))
         }
     }
-    private fun openLinks(arr:JSONArray?,context:String=""){
+    private fun openLinks(arr:JSONArray?,context:String="",section:Section?=null,key:String?=null){
         val items=jsonRows(arr).filter{OsrAttachmentPreview.isDriveLink(it.optString("link"))}
         val subtitle=listOf(context,items.size.toString()+if(items.size==1)" file" else " files").filter{it.isNotBlank()}.joinToString(" · ")
         showTapDialog("Uploaded files","file",subtitle){body,dialog->
@@ -1403,7 +1447,7 @@ class MainActivity: Activity() {
                 rowCard.addView(detail,LinearLayout.LayoutParams(0,-2,1f))
                 rowCard.addView(button("View",false).apply{
                     withIcon("eye",gold,15);contentDescription="View "+name
-                    setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"))}
+                    setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"),section=section,key=key)}
                 },LinearLayout.LayoutParams(dp(86),dp(42)).apply{leftMargin=dp(5)})
                 body.addView(rowCard,LinearLayout.LayoutParams(-1,-2).apply{if(i>0)topMargin=dp(8)})
             }
@@ -1430,7 +1474,7 @@ class MainActivity: Activity() {
         summary.text=IndianNumbers.units(filtered.size.toString())
         val heading=row().apply{setBackgroundColor(tableHeader)}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))}
-        val actionWidth=184
+        val actionWidth=94
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(actionWidth),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
             val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
@@ -1452,11 +1496,6 @@ class MainActivity: Activity() {
             val actions=row().apply{gravity=Gravity.CENTER;setPadding(dp(3),0,dp(3),0)}
             val section=active;val key=value(obj,section.id)
             actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank();setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
-            actions.addView(button("Delete",false).apply{
-                setTextColor(red);background=rounded(if(appearance.dark)0xff46232d.toInt() else 0xffffedf1.toInt(),6)
-                contentDescription="Delete selected record";isEnabled=key.isNotBlank()
-                setOnClickListener{confirmDeleteRow(section,key)}
-            },LinearLayout.LayoutParams(dp(88),dp(42)).apply{leftMargin=dp(5)})
             tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
@@ -1464,29 +1503,6 @@ class MainActivity: Activity() {
         tableScroll.post{tableScroll.scrollTo(offset,0)}
         pages.text=if(loading)"Loading…" else if(loadError)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
         prev.isEnabled=page>0&&!loading;next.isEnabled=last<filtered.size&&!loading
-    }
-    private fun confirmDeleteRow(section:Section,key:String){
-        if(!loggedIn||!ready||loading||key.isBlank()||formBlocker!=null)return
-        val confirmation=AlertDialog.Builder(this).setTitle("Delete this record?")
-            .setMessage(if(section.key in listOf("bank_accounts","credit_cards","orders"))"This can also remove related payments, deposits or uploaded files. This cannot be undone in the app." else "This permanently deletes the selected record.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Delete",null).create()
-        confirmation.setOnShowListener{
-            confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                if(!loggedIn||!ready||loading||formBlocker!=null)return@setOnClickListener
-                confirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
-                confirmation.setCancelable(false)
-                showFormBlocker(confirmation,"DELETING...","Please wait while we delete the record")
-                executor.execute{
-                    val result=runCatching{api.mutate(section,"delete",key,emptyMap(),emptyMap())}
-                    runOnUiThread{
-                        if(isDestroyed)return@runOnUiThread
-                        hideFormBlocker();confirmation.dismiss()
-                        result.fold(onSuccess={toast("Deleted");if(loggedIn)loadSection()},onFailure={fail(it as? Exception?:Exception("Unable to delete record.",it))})
-                    }
-                }
-            }
-        }
-        confirmation.show()
     }
     private fun openForm(key:String?){
         if(!loggedIn)return
@@ -1673,7 +1689,9 @@ class MainActivity: Activity() {
                         val filename=attachmentName(a,if(name=="pdfs")"PDF "+(i+1) else "Screenshot "+(i+1))
                         val line=row().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
                         line.addView(txt(filename,12f,ink).apply{maxLines=3;letterSpacing=0f;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
-                        line.addView(button("View",false).apply{setOnClickListener{previewAttachment(filename,link=link)}},LinearLayout.LayoutParams(dp(76),dp(40)))
+                        line.addView(button("View",false).apply{setOnClickListener{
+                            previewAttachment(filename,link=link,section=section,key=key,onDeleted={parent.removeView(line)})
+                        }},LinearLayout.LayoutParams(dp(76),dp(40)))
                         parent.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(4)})
                     }
                 }
