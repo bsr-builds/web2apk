@@ -1032,31 +1032,21 @@ class MainActivity: Activity() {
         return box
     }
     private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>){
-        val dialog=android.app.Dialog(this)
-        val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
-        val close=button("×",false).apply{contentDescription="Close";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
-        val header=sectionHeader(title+" · View Data","trend")
-        header.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(header)
-        val content=column().apply{setPadding(dp(12),dp(10),dp(12),dp(12))}
-        content.addView(txt(labels.length().toString()+" rows · "+series.size+" series",12f,muted));space(content,8)
-        val table=column().apply{background=panelBg();clipToOutline=true}
-        val horizontal=HorizontalScrollView(this).apply{isFillViewport=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
-        val heading=row().apply{setBackgroundColor(goldBg)}
-        heading.addView(centered("Period / Category",12f,gold,true),LinearLayout.LayoutParams(dp(148),dp(44)))
-        series.forEach{heading.addView(centered(it.optString("label"),12f,gold,true),LinearLayout.LayoutParams(dp(145),dp(44)))}
-        table.addView(heading)
-        for(i in 0 until labels.length()){
-            val r=row().apply{setBackgroundColor(if(i%2==0)surface else bg)}
-            r.addView(txt(labels.optString(i),13f,ink,true).apply{setPadding(dp(10),dp(8),dp(8),dp(8))},LinearLayout.LayoutParams(dp(148),-2))
-            series.forEach{ds->val v=ds.optJSONArray("data")?.optDouble(i,0.0)?:0.0;r.addView(txt(money(v),13f,if(v<0)red else ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(8),dp(10),dp(8))},LinearLayout.LayoutParams(dp(145),-2))}
-            table.addView(r,LinearLayout.LayoutParams(-1,-2));table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        showTapDialog(title+" · View Data","trend",labels.length().toString()+" rows · "+series.size+" series"){content,_->
+            val table=column().apply{background=panelBg();clipToOutline=true}
+            val horizontal=HorizontalScrollView(this).apply{isFillViewport=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
+            val heading=row().apply{setBackgroundColor(goldBg)}
+            heading.addView(centered("Period / Category",12f,gold,true),LinearLayout.LayoutParams(dp(148),dp(44)))
+            series.forEach{heading.addView(centered(it.optString("label"),12f,gold,true),LinearLayout.LayoutParams(dp(145),dp(44)))}
+            table.addView(heading)
+            for(i in 0 until labels.length()){
+                val r=row().apply{setBackgroundColor(if(i%2==0)surface else bg)}
+                r.addView(txt(labels.optString(i),13f,ink,true).apply{setPadding(dp(10),dp(8),dp(8),dp(8))},LinearLayout.LayoutParams(dp(148),-2))
+                series.forEach{ds->val v=ds.optJSONArray("data")?.optDouble(i,0.0)?:0.0;r.addView(txt(money(v),13f,if(v<0)red else ink).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(8),dp(10),dp(8))},LinearLayout.LayoutParams(dp(145),-2))}
+                table.addView(r,LinearLayout.LayoutParams(-1,-2));table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+            }
+            content.addView(horizontal)
         }
-        content.addView(horizontal);val scroll=ScrollView(this).apply{addView(content)}
-        shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val footer=row().apply{gravity=Gravity.END;setPadding(dp(12),dp(10),dp(12),dp(10))}
-        footer.addView(button("Close").apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(dp(100),dp(44)));shell.addView(footer)
-        dialog.setContentView(shell);dialog.show();dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(680)),minOf((resources.displayMetrics.heightPixels*0.8).toInt(),dp(640)))
     }
     private fun renderCashAnalytics(data:List<JSONObject>){
         analyticsBox.removeAllViews()
@@ -1068,7 +1058,7 @@ class MainActivity: Activity() {
         val hd=row().apply{setBackgroundColor(tableHeader)};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(data.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,data.size)
         for(r in data.subList(start,end)){
-            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle(c.t).setMessage(text).setPositiveButton("Close",null).show()}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
+            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{showCellDetail(c.t,text,"Stock Out & Cash Analytics")}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(data.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
@@ -1092,54 +1082,89 @@ class MainActivity: Activity() {
     }
     private fun attachmentName(a:JSONObject,fallback:String):String=
         OsrAttachmentNames.stored(a.optString("filename").ifBlank{a.optString("path").substringAfterLast('/')}.ifBlank{a.optString("name")}.ifBlank{fallback})
-    private var fileLookupBusy=false
-    // Dashboard responses may use generic names ("pdfs 1"); use the actual saved attachment
-    // metadata from the authorized record, rather than fabricating a filename.
+    // The dashboard snapshot already contains authorized file links and actual filenames.
+    // Do not request a separate record or read Drive again when opening the list.
     private fun openRecordAttachments(section:Section,record:JSONObject,summary:JSONArray?){
-        if(section.key !in setOf("orders","bill_payments")){openLinks(summary);return}
-        if(fileLookupBusy||!loggedIn)return
-        val key=value(record,section.id)
-        if(key.isBlank()){openLinks(summary);return}
-        val generation=requestGeneration
-        fileLookupBusy=true
-        val wait=AlertDialog.Builder(this).setMessage("Loading uploaded files…").setCancelable(false).create()
-        wait.show()
-        executor.execute{
-            val result=runCatching{api.detail(section,key)}
-            runOnUiThread{
-                fileLookupBusy=false;wait.dismiss()
-                if(!isDestroyed&&loggedIn&&generation==requestGeneration){
-                    result.onSuccess{detail->
-                        val files=JSONArray()
-                        val keys=if(section.key=="orders")listOf("screenshots","pdfs")else listOf("screenshots")
-                        for(field in keys){
-                            val arr=detail.optJSONArray(field)?:continue
-                            for(i in 0 until arr.length()){
-                                val item=arr.opt(i)
-                                if(item is JSONObject)files.put(item)
-                                else if(item is String)files.put(JSONObject().put("link",item))
-                            }
-                        }
-                        openLinks(files)
-                    }.onFailure{e->
-                        if(e is SessionExpired)fail(e) else {toast("File names unavailable. Showing available links.");openLinks(summary)}
-                    }
-                }
+        if(!loggedIn||isDestroyed)return
+        val context=when(section.key){
+            "orders"->value(record,"order_number").takeIf{it.isNotBlank()}?.let{"Order #"+it}
+            "bill_payments"->value(record,"transaction_id").takeIf{it.isNotBlank()}?.let{"Payment · "+it}
+            "credit_cards"->"Credit card statement"
+            else->null
+        }.orEmpty()
+        openLinks(summary,context)
+    }
+    /** A shared, themed tap-open modal. Short content stays compact; long content scrolls. */
+    private fun showTapDialog(title:String,glyph:String,subtitle:String="",build:(LinearLayout,android.app.Dialog)->Unit){
+        if(isDestroyed||isFinishing||!loggedIn)return
+        val dialog=android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val shell=column().apply{background=rounded(surface,16);clipToOutline=true}
+        val header=sectionHeader(title,glyph)
+        header.addView(button("×",false).apply{
+            contentDescription="Close dialog";background=rounded(Color.TRANSPARENT,8);setTextColor(white)
+            setOnClickListener{dialog.dismiss()}
+        },LinearLayout.LayoutParams(dp(40),dp(42)));shell.addView(header,LinearLayout.LayoutParams(-1,-2))
+        val body=column().apply{setPadding(dp(14),dp(12),dp(14),dp(14))}
+        if(subtitle.isNotBlank()){
+            body.addView(txt(subtitle,12f,muted).apply{maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END})
+            space(body,10)
+        }
+        build(body,dialog)
+        val maxHeight=(resources.displayMetrics.heightPixels*.64f).roundToInt()
+        val scroller=object:ScrollView(this){
+            override fun onMeasure(w:Int,h:Int){
+                val cap=if(MeasureSpec.getMode(h)==MeasureSpec.UNSPECIFIED)maxHeight else minOf(MeasureSpec.getSize(h),maxHeight)
+                super.onMeasure(w,MeasureSpec.makeMeasureSpec(cap,MeasureSpec.AT_MOST))
             }
+        }.apply{isFillViewport=false;isVerticalScrollBarEnabled=true;addView(body,FrameLayout.LayoutParams(-1,-2))}
+        shell.addView(scroller,LinearLayout.LayoutParams(-1,-2))
+        shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        val footer=row().apply{gravity=Gravity.END;setPadding(dp(14),dp(8),dp(14),dp(10))}
+        footer.addView(button("Close").apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(dp(108),dp(44)));shell.addView(footer)
+        dialog.setContentView(shell);dialog.show()
+        dialog.window?.apply{
+            setBackgroundDrawableResource(android.R.color.transparent)
+            addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(640)),ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
-    private fun openLinks(arr:JSONArray?){
-        val items=jsonRows(arr).filter{OsrAttachmentPreview.isDriveLink(it.optString("link"))}
-        if(items.isEmpty()){toast("No supported uploaded files.");return}
-        val list=column().apply{setPadding(dp(12),dp(8),dp(12),dp(8))}
-        val dialog=AlertDialog.Builder(this).setTitle("Uploaded files").setView(ScrollView(this).apply{addView(list)}).setNegativeButton("Close",null).create()
-        items.forEachIndexed{i,a->
-            val name=attachmentName(a,"File "+(i+1));val line=row().apply{setPadding(0,dp(4),0,dp(4))}
-            line.addView(txt(name,13f,ink).apply{maxLines=5},LinearLayout.LayoutParams(0,-2,1f))
-            line.addView(button("View",false).apply{setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"))}},LinearLayout.LayoutParams(dp(76),dp(40)))
-            list.addView(line)
+    private fun showCellDetail(title:String,value:String,subtitle:String=""){
+        showTapDialog(title,"info",subtitle){body,_->
+            val card=column().apply{background=panelBg(9);setPadding(dp(14),dp(14),dp(14),dp(14))}
+            card.addView(txt(value.ifBlank{"—"},15f,ink).apply{setTextIsSelectable(true);setLineSpacing(dp(3).toFloat(),1f)})
+            body.addView(card,LinearLayout.LayoutParams(-1,-2))
         }
-        dialog.show()
+    }
+    private fun openLinks(arr:JSONArray?,context:String=""){
+        val items=jsonRows(arr).filter{OsrAttachmentPreview.isDriveLink(it.optString("link"))}
+        val subtitle=listOf(context,items.size.toString()+if(items.size==1)" file" else " files").filter{it.isNotBlank()}.joinToString(" · ")
+        showTapDialog("Uploaded files","file",subtitle){body,dialog->
+            if(items.isEmpty()){
+                body.addView(centered("No uploaded files available",14f,muted).apply{setPadding(dp(8),dp(18),dp(8),dp(18))})
+            }else items.forEachIndexed{i,a->
+                val name=attachmentName(a,"File "+(i+1))
+                val ext=OsrAttachmentNames.extension(name)
+                val pdf=ext=="pdf"||name.startsWith("pdf",true)
+                val image=ext in setOf("png","jpg","jpeg","gif","webp","bmp","heic","heif")||name.startsWith("screenshot",true)
+                val type=if(pdf)"PDF document" else if(image)"Screenshot" else "Attachment"
+                val fileColor=if(pdf)red else if(image)green else accent
+                val rowCard=row().apply{background=fieldBackground();setPadding(dp(9),dp(9),dp(7),dp(9));gravity=Gravity.CENTER_VERTICAL}
+                val badge=FrameLayout(this).apply{background=rounded(if(appearance.dark)goldBg else 0xfff5f4f0.toInt(),10)}
+                val badgeIcon=ImageView(this).apply{setImageDrawable(icon(if(pdf)"pdf" else if(image)"image" else "file",fileColor,21));scaleType=ImageView.ScaleType.CENTER_INSIDE}
+                badge.addView(badgeIcon,FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER))
+                rowCard.addView(badge,LinearLayout.LayoutParams(dp(44),dp(44)).apply{rightMargin=dp(9)})
+                val detail=column().apply{gravity=Gravity.CENTER_VERTICAL}
+                detail.addView(txt(name,12f,ink,true).apply{setLineSpacing(dp(2).toFloat(),1f);maxLines=6;ellipsize=android.text.TextUtils.TruncateAt.END})
+                space(detail,3);detail.addView(txt(type,11f,muted))
+                rowCard.addView(detail,LinearLayout.LayoutParams(0,-2,1f))
+                rowCard.addView(button("View",false).apply{
+                    withIcon("eye",gold,15);contentDescription="View "+name
+                    setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"))}
+                },LinearLayout.LayoutParams(dp(86),dp(42)).apply{leftMargin=dp(5)})
+                body.addView(rowCard,LinearLayout.LayoutParams(-1,-2).apply{if(i>0)topMargin=dp(8)})
+            }
+        }
     }
     private fun display(){
         if(!ready||!loggedIn)return
@@ -1176,7 +1201,7 @@ class MainActivity: Activity() {
                 val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
-                else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
+                else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{showCellDetail(c.t,v,sectionTitle())}
                 tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
             val actions=row()
