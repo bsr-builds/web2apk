@@ -3,6 +3,12 @@ package com.example.websitetopk
 import android.app.Activity
 import android.app.Dialog
 import android.content.Intent
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.LruCache
+import java.util.concurrent.Future
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -27,6 +33,7 @@ internal class OsrAttachmentPreview(
     private val font:android.graphics.Typeface
 ){
     companion object{
+        const val DOWNLOAD_REQUEST=733
         private const val MAX_BYTES=64L*1024*1024
         private val driveId=Regex("[A-Za-z0-9_-]{8,200}")
         private val linkHosts=setOf("drive.google.com","docs.google.com")
@@ -52,8 +59,15 @@ internal class OsrAttachmentPreview(
     private var file:File?=null
     private var activeDialog:Dialog?=null
     fun close(){activeDialog?.dismiss()}
-    private var pageCount=0
-    private var pageIndex=0
+    private var readyFile=false
+    private var fileIsPdf=false
+    private var remoteName:String?=null
+    private var contentExt:String?=null
+    private var saveName="OSR-attachment"
+    private var downloading=false
+    private var onDownloadFinished:((Boolean)->Unit)?=null
+    private var pageAdapter:ContinuousPdfAdapter?=null
+    private var pageZoom=1f
     private var showingBitmap:Bitmap?=null
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).roundToInt()
     private fun text(s:String,size:Float=14f)=TextView(activity).apply{
@@ -100,7 +114,8 @@ internal class OsrAttachmentPreview(
                     url=URL(url,location)
                 }else{
                     require(status==200){"Drive file unavailable (HTTP $status)."}
-                    require(c.contentType?.lowercase(Locale.ROOT)?.contains("text/html")!=true){"Drive requires sign-in or download confirmation. Open original in Drive."}
+                    require(c.contentType?.lowercase(Locale.ROOT)?.contains("text/html")!=true){"Drive requires sign-in or download confirmation."}
+                    remoteName=OsrAttachmentNames.headerFilename(c.getHeaderField("Content-Disposition"))
                     require(c.contentLengthLong<=MAX_BYTES){"Preview limit is 64 MB."}
                     copy(c.inputStream,target)
                     return
@@ -117,8 +132,12 @@ internal class OsrAttachmentPreview(
         val b=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeFile(f.absolutePath,b)
         require(b.outWidth>0&&b.outHeight>0){"Unsupported or damaged file."}
+        contentExt=when(b.outMimeType){"image/jpeg"->"jpg";"image/png"->"png";"image/gif"->"gif";"image/webp"->"webp";"image/bmp"->"bmp";"image/heif"->"heif";else->null}
+        readyFile=true
         var sample=1
-        while(max(b.outWidth,b.outHeight)/sample>2560)sample*=2
+        // Fit long screenshots to screen width rather than shrinking them to fit height.
+        while(b.outWidth.toLong()/sample>3000||b.outHeight.toLong()/sample>24000||
+            (b.outWidth.toLong()/sample)*(b.outHeight.toLong()/sample)>12000000L)sample*=2
         return BitmapFactory.decodeFile(f.absolutePath,BitmapFactory.Options().apply{inSampleSize=sample})
             ?:error("Could not decode image.")
     }
@@ -138,6 +157,58 @@ internal class OsrAttachmentPreview(
             }
         }
     }
+    private fun mime():String=if(fileIsPdf)"application/pdf" else when(contentExt){
+        "jpg","jpeg"->"image/jpeg";"png"->"image/png";"gif"->"image/gif";"webp"->"image/webp";"bmp"->"image/bmp";"heif","heic"->"image/heif";else->"application/octet-stream"
+    }
+    private fun copyOriginal(destination:Uri){
+        val source=requireNotNull(file);require(readyFile&&source.isFile){"File not ready."}
+        activity.contentResolver.openOutputStream(destination,"w")?.use{out->
+            source.inputStream().use{it.copyTo(out,65536)}
+        }?:error("Unable to save file.")
+    }
+    private fun downloadResult(success:Boolean,message:String){
+        activity.runOnUiThread{
+            downloading=false
+            if(!activity.isDestroyed)Toast.makeText(activity,message,Toast.LENGTH_LONG).show()
+            if(!closed)onDownloadFinished?.invoke(success)
+        }
+    }
+    private fun downloadOriginal(){
+        if(!readyFile||downloading||closed)return
+        downloading=true;onDownloadFinished?.invoke(false)
+        if(Build.VERSION.SDK_INT>=29){
+            worker.execute{
+                val resolver=activity.contentResolver;var destination:Uri?=null
+                try{
+                    val values=ContentValues().apply{
+                        put(MediaStore.Downloads.DISPLAY_NAME,saveName)
+                        put(MediaStore.Downloads.MIME_TYPE,mime())
+                        put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/OSR")
+                        put(MediaStore.Downloads.IS_PENDING,1)
+                    }
+                    destination=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)?:error("Downloads folder unavailable.")
+                    copyOriginal(destination)
+                    require(resolver.update(destination,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){"Unable to finish download."}
+                    downloadResult(true,"Downloaded to Downloads/OSR")
+                }catch(e:Exception){
+                    destination?.let{runCatching{resolver.delete(it,null,null)}}
+                    downloadResult(false,e.message?.take(160)?:"Download failed.")
+                }
+            }
+        }else{
+            // Old Android uses the document picker, not broad storage permission.
+            runCatching{
+                activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+                    addCategory(Intent.CATEGORY_OPENABLE);type=mime();putExtra(Intent.EXTRA_TITLE,saveName)
+                },DOWNLOAD_REQUEST)
+            }.onFailure{downloadResult(false,"Unable to open save dialog.")}
+        }
+    }
+    fun onLegacyDownloadResult(uri:Uri?){
+        if(!downloading)return
+        if(uri==null||closed){downloadResult(false,"Download cancelled.");return}
+        worker.execute{runCatching{copyOriginal(uri)}.onSuccess{downloadResult(true,"File downloaded.")}.onFailure{downloadResult(false,"Unable to save file.")}}
+    }
     /** Use content from the picker or an already-shared Drive file, never account cookies. */
     fun show(name:String,local:Uri?=null,driveLink:String?=null){
         if(activity.isDestroyed||activity.isFinishing)return
@@ -145,60 +216,48 @@ internal class OsrAttachmentPreview(
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val shell=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(0xff101923.toInt())}
         val header=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(5),dp(8),dp(5));setBackgroundColor(accent)}
-        header.addView(text(name,16f).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+        val title=text(name,14f).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
+        header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
         header.addView(control("Close"){dialog.dismiss()},LinearLayout.LayoutParams(-2,dp(48)));shell.addView(header)
         val frame=FrameLayout(activity)
         val image=PreviewZoomView(activity)
         frame.addView(image,FrameLayout.LayoutParams(-1,-1))
+        val pages=ListView(activity).apply{
+            visibility=View.GONE;divider=null;setPadding(0,0,0,dp(8));clipToPadding=false
+            isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false
+            setBackgroundColor(0xff101923.toInt())
+        }
+        frame.addView(pages,FrameLayout.LayoutParams(-1,-1))
         val message=text("Preparing preview…").apply{setPadding(dp(22),dp(14),dp(22),dp(14))}
         frame.addView(message,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
         val spinner=ProgressBar(activity)
         frame.addView(spinner,FrameLayout.LayoutParams(dp(34),dp(34),Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(16)})
         shell.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
-        val footer=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(dp(6),dp(5),dp(6),dp(5))}
-        val pager=text("",13f)
-        lateinit var prev:Button;lateinit var next:Button
-        fun loading(on:Boolean){spinner.visibility=if(on)View.VISIBLE else View.GONE;prev.isEnabled=!on&&pageIndex>0;next.isEnabled=!on&&pageIndex+1<pageCount}
-        fun setBitmap(bitmap:Bitmap){
-            image.showBitmap(bitmap)
-            showingBitmap?.recycle();showingBitmap=bitmap
-            message.visibility=View.GONE
+        val pageLabel=text("",12f).apply{visibility=View.GONE;setPadding(0,dp(5),0,dp(5))}
+        shell.addView(pageLabel)
+        fun updatePdfZoom(factor:Float,reset:Boolean=false){
+            val adapter=pageAdapter?:return
+            val first=pages.firstVisiblePosition;val offset=pages.getChildAt(0)?.top?:0
+            pageZoom=if(reset)1f else (pageZoom*factor).coerceIn(1f,3f)
+            adapter.zoom=pageZoom;adapter.notifyDataSetChanged();pages.setSelectionFromTop(first,offset)
         }
-        fun displayError(e:Throwable){
-            message.text=when(e){is SecurityException->"This PDF or file is protected. Use Open original if available.";else->e.message?.take(180)?:"Unable to preview file."}
-            message.visibility=View.VISIBLE;loading(false)
-        }
-        fun page(index:Int){
-            if(closed||index !in 0 until pageCount)return
-            loading(true);pager.text="Page "+(index+1)+" / "+pageCount
-            worker.execute{
-                val res=runCatching{renderPage(requireNotNull(file),index)}
-                activity.runOnUiThread{
-                    if(closed||activity.isDestroyed){res.getOrNull()?.recycle();return@runOnUiThread}
-                    res.onSuccess{pageIndex=index;setBitmap(it);pager.text="Page "+(pageIndex+1)+" / "+pageCount;loading(false)}
-                        .onFailure{displayError(it)}
-                }
-            }
-        }
-        prev=control("‹ Previous"){page(pageIndex-1)}
-        next=control("Next ›"){page(pageIndex+1)}
-        footer.addView(prev,LinearLayout.LayoutParams(0,dp(44),1f));footer.addView(pager,LinearLayout.LayoutParams(0,-2,1f));footer.addView(next,LinearLayout.LayoutParams(0,dp(44),1f))
-        footer.visibility=View.GONE;shell.addView(footer)
         val tools=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(dp(6),0,dp(6),dp(5))}
-        tools.addView(control("−"){image.zoomBy(.8f)},LinearLayout.LayoutParams(0,dp(44),1f))
-        tools.addView(control("Fit"){image.resetZoom()},LinearLayout.LayoutParams(0,dp(44),1f))
-        tools.addView(control("+"){image.zoomBy(1.25f)},LinearLayout.LayoutParams(0,dp(44),1f))
-        if(driveLink!=null&&isDriveLink(driveLink)){
-            tools.addView(control("Open original"){
-                runCatching{activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(driveLink)))}
-                    .onFailure{Toast.makeText(activity,"No Drive viewer available.",Toast.LENGTH_SHORT).show()}
-            },LinearLayout.LayoutParams(0,dp(44),1.5f))
+        tools.addView(control("−"){if(fileIsPdf)updatePdfZoom(.8f)else image.zoomBy(.8f)},LinearLayout.LayoutParams(0,dp(44),1f))
+        tools.addView(control("Fit width"){if(fileIsPdf)updatePdfZoom(1f,true)else image.resetZoom()},LinearLayout.LayoutParams(0,dp(44),1.6f))
+        tools.addView(control("+"){if(fileIsPdf)updatePdfZoom(1.25f)else image.zoomBy(1.25f)},LinearLayout.LayoutParams(0,dp(44),1f))
+        val download=control("Download"){downloadOriginal()}.apply{
+            contentDescription="Download original file";isEnabled=false
+            val icon=activity.getDrawable(android.R.drawable.stat_sys_download)?.mutate()
+            icon?.setTint(Color.WHITE);icon?.setBounds(0,0,dp(19),dp(19));setCompoundDrawables(icon,null,null,null)
         }
+        tools.addView(download,LinearLayout.LayoutParams(0,dp(44),2f))
+        onDownloadFinished={download.isEnabled=readyFile&&!downloading;download.text=if(downloading)"Saving…"else "Download"}
         shell.addView(tools)
         dialog.setContentView(shell)
         dialog.setOnDismissListener{
-            closed=true;activeDialog=null;image.setImageDrawable(null);showingBitmap?.recycle();showingBitmap=null
-            // Clear a private temporary file after any in-flight copy/render finishes.
+            closed=true;activeDialog=null;onDownloadFinished=null
+            image.setImageDrawable(null);showingBitmap?.recycle();showingBitmap=null
+            pages.adapter=null;pageAdapter?.clear();pageAdapter=null
             worker.execute{file?.delete()};worker.shutdown()
         }
         dialog.show();dialog.window?.apply{
@@ -211,24 +270,88 @@ internal class OsrAttachmentPreview(
                 val f=File.createTempFile("osr-preview-",".tmp",activity.cacheDir);file=f
                 if(local!=null){
                     require(local.scheme=="content"){"Invalid file picker URI."}
-                    val input=activity.contentResolver.openInputStream(local)?:error("Cannot open selected file.")
-                    copy(input,f)
+                    copy(activity.contentResolver.openInputStream(local)?:error("Cannot open selected file."),f)
                 }else publicDriveFile(requireNotNull(driveLink),f)
                 if(isPdf(f)){
-                    val count=pdf(f){it.pageCount};require(count>0){"PDF is empty."}
-                    count to renderPage(f,0)
-                }else 0 to decodeImage(f)
+                    fileIsPdf=true;contentExt="pdf";readyFile=true
+                    val sizes=pdf(f){r->
+                        require(r.pageCount in 1..2000){"PDF has too many pages for preview; download the original instead."}
+                        (0 until r.pageCount).map{i->
+                            if(closed)throw IllegalStateException("Preview closed.")
+                            r.openPage(i).use{page->(page.height.toDouble()/page.width.coerceAtLeast(1)).coerceIn(.05,100.0)}
+                        }
+                    }
+                    sizes to null
+                }else emptyList<Double>() to decodeImage(f)
             }
+            val proposed=if(OsrAttachmentNames.extension(name)!=null)name else remoteName?:name
+            val ext=if(contentExt=="jpg"&&OsrAttachmentNames.extension(proposed)=="jpeg")"jpeg" else contentExt
+            saveName=OsrAttachmentNames.checkedName(proposed,ext)
             activity.runOnUiThread{
                 if(closed||activity.isDestroyed){res.getOrNull()?.second?.recycle();return@runOnUiThread}
-                res.onSuccess{(count,bitmap)->
-                    pageCount=count;pageIndex=0;setBitmap(bitmap)
-                    footer.visibility=if(count>0)View.VISIBLE else View.GONE
-                    pager.text=if(count>0)"Page 1 / "+count else "";loading(false)
-                }.onFailure{displayError(it)}
+                spinner.visibility=View.GONE
+                if(readyFile){title.text=saveName;download.isEnabled=true}
+                res.onSuccess{(sizes,bitmap)->
+                    message.visibility=View.GONE
+                    if(bitmap!=null){showingBitmap=bitmap;image.showBitmap(bitmap)}
+                    else{
+                        image.visibility=View.GONE;pages.visibility=View.VISIBLE;pageLabel.visibility=View.VISIBLE
+                        pageLabel.text="Page 1 / "+sizes.size
+                        val adapter=ContinuousPdfAdapter(sizes,dp(12)){index->renderPage(requireNotNull(file),index)}
+                        pageAdapter=adapter;pages.adapter=adapter
+                        pages.setOnScrollListener(object:AbsListView.OnScrollListener{
+                            override fun onScrollStateChanged(view:AbsListView?,state:Int){}
+                            override fun onScroll(view:AbsListView?,first:Int,visible:Int,total:Int){if(total>0)pageLabel.text="Page "+(first+1)+" / "+total}
+                        })
+                    }
+                }.onFailure{error->
+                    message.text=if(error is SecurityException)"Protected file. Download original to open it." else error.message?.take(180)?:"Unable to preview file."
+                    message.visibility=View.VISIBLE
+                }
             }
         }
     }
+
+    /** Lazily renders visible pages; ListView scrolls a long page and then subsequent pages without a page button. */
+    private inner class ContinuousPdfAdapter(private val ratios:List<Double>,private val gap:Int,private val renderer:(Int)->Bitmap):BaseAdapter(){
+        var zoom=1f
+        private val viewportWidth=(activity.resources.displayMetrics.widthPixels-gap*2).coerceAtLeast(1)
+        private val cache=object:LruCache<Int,Bitmap>(24*1024*1024){override fun sizeOf(key:Int,value:Bitmap)=value.allocationByteCount}
+        private inner class Holder(val scroller:HorizontalScrollView,val image:ImageView){
+            var job:Future<*>?=null;var index=-1
+        }
+        fun clear(){cache.evictAll()}
+        override fun getCount()=ratios.size
+        override fun getItem(position:Int)=position
+        override fun getItemId(position:Int)=position.toLong()
+        override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View{
+            val holder=convertView?.tag as? Holder ?:run{
+                val row=HorizontalScrollView(activity).apply{isFillViewport=false;setPadding(gap,gap/2,gap,gap/2);isHorizontalScrollBarEnabled=true}
+                val iv=ImageView(activity).apply{scaleType=ImageView.ScaleType.FIT_XY;setBackgroundColor(Color.WHITE)}
+                row.addView(iv);Holder(row,iv).also{row.tag=it}
+            }
+            holder.job?.cancel(false);holder.index=position
+            val w=(viewportWidth*zoom).roundToInt().coerceAtLeast(1)
+            val h=(w*ratios[position]).roundToInt().coerceAtLeast(1)
+            holder.image.layoutParams=FrameLayout.LayoutParams(w,h)
+            holder.image.contentDescription="PDF page "+(position+1)
+            holder.image.setImageDrawable(null)
+            holder.scroller.scrollTo(0,0)
+            val cached=cache.get(position)
+            if(cached!=null)holder.image.setImageBitmap(cached)
+            else if(!closed)holder.job=worker.submit{
+                if(closed||Thread.currentThread().isInterrupted)return@submit
+                val bitmap=runCatching{renderer(position)}.getOrNull()?:return@submit
+                activity.runOnUiThread{
+                    if(closed||activity.isDestroyed){bitmap.recycle();return@runOnUiThread}
+                    cache.put(position,bitmap)
+                    if(holder.index==position)holder.image.setImageBitmap(bitmap)
+                }
+            }
+            return holder.scroller
+        }
+    }
+
 }
 
 /** Pinch, drag, and fit are local bitmap operations; no external viewer is needed. */
@@ -249,13 +372,13 @@ private class PreviewZoomView(context:android.content.Context):ImageView(context
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){super.onSizeChanged(w,h,oldw,oldh);resetZoom()}
     fun resetZoom(){
         val b=bitmap?:return;if(width<=0||height<=0)return
-        fit=min(width.toFloat()/b.width,height.toFloat()/b.height);zoom=1f
-        tx=(width-b.width*fit)/2f;ty=(height-b.height*fit)/2f;applyMatrix()
+        fit=width.toFloat()/b.width;zoom=1f
+        tx=0f;ty=if(b.height*fit>height)0f else (height-b.height*fit)/2f;applyMatrix()
     }
     fun zoomBy(multiplier:Float)=scaleBy(multiplier,width/2f,height/2f)
     private fun scaleBy(multiplier:Float,x:Float,y:Float){
         if(bitmap==null)return
-        val next=(zoom*multiplier).coerceIn(1f,5f);val ratio=next/zoom
+        val next=(zoom*multiplier).coerceIn(.2f,5f);val ratio=next/zoom
         tx=x-(x-tx)*ratio;ty=y-(y-ty)*ratio;zoom=next;applyMatrix()
     }
     private fun applyMatrix(){
