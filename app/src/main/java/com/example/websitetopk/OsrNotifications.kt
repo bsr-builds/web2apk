@@ -49,11 +49,12 @@ internal object OsrNotifications {
         val sanitized=JSONArray()
         if(source!=null)for(i in 0 until minOf(source.length(),1500)){
             val item=source.optJSONObject(i)?:continue
-            val date=item.optString("date");val days=OsrReminderRules.daysUntil(date)?:continue
             val type=OsrReminderRules.type(item.optString("type"))
+            val date=OsrReminderRules.effectiveDate(type,item.optString("date"),item.optJSONObject("details")?.optString("order_date").orEmpty())
+            val days=OsrReminderRules.daysUntil(date)?:continue
             if(type in setOf("emi","due","statement","order_delivery","bank_statement")&&days in 0..45)sanitized.put(JSONObject().put("date",date).put("type",type))
         }
-        prefs(c).edit().putString("events",sanitized.toString()).apply()
+        prefs(c).edit().putString("events",sanitized.toString()).putInt("emi_deadline_rule",3).apply()
         if(enabled(c)){schedule(c);notifyDue(c)}
     }
     private fun intent(c:Context)=PendingIntent.getBroadcast(c,841,Intent(c,OsrReminderReceiver::class.java).setAction(ACTION),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -76,6 +77,7 @@ internal object OsrNotifications {
         for(i in 0 until events.length()){
             val row=events.optJSONObject(i)?:continue
             val date=row.optString("date");val type=row.optString("type");val days=OsrReminderRules.daysUntil(date,now)?:continue
+            if(type=="emi"&&p.getInt("emi_deadline_rule",0)!=3)continue
             if(!OsrReminderRules.isDue(type,days))continue
             val label=when{
                 "emi" in type->"EMI"
