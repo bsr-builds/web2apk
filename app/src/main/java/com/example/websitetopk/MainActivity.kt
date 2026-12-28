@@ -162,6 +162,9 @@ class MainActivity: Activity() {
     private var checkingUpdate=false
     private var downloadingUpdate=false
     private var installingUpdate=false
+    private var activityResumed=false
+    private val installHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val installPoll=Runnable{refreshInstallSession()}
     private var waitingInstallPermission=false
     private var downloadPercent=0
     private var appliedUpdateVersion:String?=null
@@ -472,6 +475,77 @@ class MainActivity: Activity() {
             }}
         }
     }
+    // The install receiver only records status. Foreground OSR launches Android's
+    // confirmation Intent if and only if Android says user action is required.
+    private fun refreshInstallSession(){
+        installHandler.removeCallbacks(installPoll)
+        if(isDestroyed||!::updater.isInitialized)return
+        val applied=updater.appliedVersion()
+        if(applied!=null&&applied!=appliedUpdateVersion){
+            appliedUpdateVersion=applied;updateRelease=null;installingUpdate=false
+            updateStatus="Update applied · v"+applied;renderUpdateControls()
+        }
+        val state=updater.sessionState()?:return
+        when(state.status){
+            "installing","confirming"->{
+                installingUpdate=true
+                updateStatus=if(state.status=="confirming")"Waiting for Android confirmation…" else "Installing verified update…"
+            }
+            "confirmation"->{
+                if(!updater.confirmationAvailable(state.id)){
+                    // Process recreation can lose Android's transient confirmation Intent.
+                    // Abandon that incomplete session; the next explicit Install creates a fresh one.
+                    updater.abandonPendingSession()
+                    installingUpdate=false
+                    updateStatus="Confirmation needs to be refreshed. Tap Install to retry."
+                }else{
+                    installingUpdate=true;updateStatus="Android confirmation required"
+                    if(activityResumed&&loggedIn&&updateButton?.isShown==true){
+                        val confirm=updater.confirmationIntent(state.id)
+                        if(confirm!=null)runCatching{startActivity(confirm)}.onFailure{
+                            updater.abandonPendingSession();installingUpdate=false
+                            updateStatus="Unable to open Android confirmation. Tap Install to retry."
+                        }
+                    }
+                }
+            }
+            "success"->{
+                // Do not claim application until the installed version has been checked.
+                installingUpdate=true;updateStatus="Applying update · reopen OSR after Android finishes"
+            }
+            else->{
+                updater.abandonPendingSession();installingUpdate=false
+                updateStatus=state.message.ifBlank{"Installation not completed. Tap Install to retry."}
+            }
+        }
+        renderUpdateControls()
+        if(activityResumed&&installingUpdate&&state.status!="success")installHandler.postDelayed(installPoll,500)
+    }
+    override fun onResume(){
+        super.onResume();activityResumed=true;refreshInstallSession()
+    }
+    override fun onPause(){
+        activityResumed=false;installHandler.removeCallbacks(installPoll);super.onPause()
+    }
+    private fun startVerifiedInstall(release:OsrUpdate.Release){
+        if(updater.supportsSessionUpdate()){
+            installingUpdate=true;updateStatus="Installing verified update…";renderUpdateControls()
+            updatesExecutor.execute{
+                val result=runCatching{updater.installSession(release)}
+                runOnUiThread{if(!isDestroyed){
+                    result.onSuccess{refreshInstallSession()}.onFailure{
+                        installingUpdate=false
+                        updateStatus=it.message?.take(110)?:"Installation failed. Tap Install to retry."
+                        renderUpdateControls()
+                    }
+                }}
+            }
+        }else{
+            // Pre-Android 12 uses the normal Android package installer.
+            installingUpdate=true;updateStatus="Installing v"+release.version+" · Confirm in Android";renderUpdateControls()
+            updater.install(this,release)
+        }
+    }
     private fun installUpdate(){
         val release=updateRelease?:return checkUpdate()
         if(downloadingUpdate||checkingUpdate||installingUpdate||waitingInstallPermission)return
@@ -484,8 +558,7 @@ class MainActivity: Activity() {
                     downloadPercent=100;updateStatus="Verified APK · Ready to install"
                     if(updateButton?.isShown==true)runCatching{
                         if(updater.canInstall()){
-                            installingUpdate=true;updateStatus="Installing v"+release.version+" · Confirm in Android";renderUpdateControls()
-                            updater.install(this,release)
+                            startVerifiedInstall(release)
                         }else{
                             waitingInstallPermission=true;updateStatus="Allow installation for OSR in Android Settings";renderUpdateControls()
                             updater.install(this,release)
@@ -671,6 +744,7 @@ class MainActivity: Activity() {
             if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
         }
         dialog.setContentView(shell);dialog.show();dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(580)),minOf((resources.displayMetrics.heightPixels*0.87).toInt(),dp(760)))}
+        refreshInstallSession()
         if(!updateChecked&&!checkingUpdate&&!installingUpdate&&!waitingInstallPermission)checkUpdate()
     }
     private fun navPanel():ScrollView {
@@ -1353,5 +1427,5 @@ class MainActivity: Activity() {
             pendingFileLabel?.text=uris.size.toString()+" file(s) selected"
         }
     }
-    override fun onDestroy(){hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }

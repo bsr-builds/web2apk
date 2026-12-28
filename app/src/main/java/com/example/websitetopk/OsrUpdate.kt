@@ -1,11 +1,14 @@
 package com.example.websitetopk
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -20,12 +23,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 
 /** Only official OSR GitHub releases, verified against the installed and pinned signing identity. */
 internal class OsrUpdate(private val context:Context) {
     companion object{
         const val INSTALL_REQUEST=731
         const val PERMISSION_REQUEST=732
+        const val SESSION_ACTION="com.osr.app.UPDATE_SESSION_RESULT"
     }
     private val progressPrefs=context.getSharedPreferences("osr_update_state",Context.MODE_PRIVATE)
     data class Release(val version:String,val url:String,val bytes:Long,val sha:String)
@@ -130,11 +135,82 @@ internal class OsrUpdate(private val context:Context) {
         val pending=progressPrefs.getString("pending",null)
         val current=currentVersion()
         if(pending!=null&&versionPattern.matches(pending)&&compare(current,pending)>=0){
-            progressPrefs.edit().remove("pending").putString("applied",current).apply()
+            progressPrefs.edit().remove("pending").remove("session_id").remove("session_token").remove("session_status").remove("session_message").remove("session_started").putString("applied",current).apply()
         }
         return progressPrefs.getString("applied",null)?.takeIf{it==current}
     }
-    fun cancelPending(){progressPrefs.edit().remove("pending").apply()}
+    fun cancelPending(){
+        progressPrefs.edit().remove("pending").remove("session_id").remove("session_token")
+            .remove("session_status").remove("session_message").remove("session_started").apply()
+    }
+
+    data class SessionState(val id:Int,val status:String,val message:String)
+    fun supportsSessionUpdate()=Build.VERSION.SDK_INT>=31
+    fun sessionState():SessionState?{
+        val id=progressPrefs.getInt("session_id",-1)
+        if(id<0)return null
+        val status=progressPrefs.getString("session_status","installing").orEmpty()
+        // A missing Android session can occur if the process was interrupted before commit.
+        // Allow time for the final broadcast before deciding that a retry is safe.
+        if(status in setOf("installing","confirming") &&
+            System.currentTimeMillis()-progressPrefs.getLong("session_started",0)>30000L &&
+            runCatching{pm.packageInstaller.getSessionInfo(id)==null}.getOrDefault(false)){
+            return SessionState(id,"failed","Android installation ended before completion.")
+        }
+        return SessionState(id,status,progressPrefs.getString("session_message","").orEmpty())
+    }
+    fun confirmationAvailable(id:Int)=OsrUpdateResultReceiver.hasConfirmation(id)
+    fun confirmationIntent(id:Int):Intent?{
+        val intent=OsrUpdateResultReceiver.takeConfirmation(id)?:return null
+        progressPrefs.edit().putString("session_status","confirming").apply()
+        return intent
+    }
+    fun abandonPendingSession(){
+        val id=progressPrefs.getInt("session_id",-1)
+        if(id>=0){
+            OsrUpdateResultReceiver.takeConfirmation(id)
+            runCatching{pm.packageInstaller.abandonSession(id)}
+        }
+        cancelPending()
+    }
+    /** Called on the worker after the user explicitly taps Install and the APK is verified. */
+    fun installSession(release:Release){
+        require(supportsSessionUpdate()&&canInstall()){"Android installation permission required"}
+        verify(verified,release)
+        require(sessionState()==null){"An update request is already being processed"}
+        val installer=pm.packageInstaller
+        val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply{
+            setAppPackageName(context.packageName)
+            setSize(verified.length())
+            if(Build.VERSION.SDK_INT>=31)setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id=installer.createSession(params)
+        val token=UUID.randomUUID().toString()
+        try{
+            installer.openSession(id).use{session->
+                session.openWrite("base.apk",0,verified.length()).use{output->
+                    verified.inputStream().use{it.copyTo(output,65536)}
+                    session.fsync(output)
+                }
+                // Persist before committing: Android can terminate this process to replace the APK.
+                require(progressPrefs.edit().putString("pending",release.version)
+                    .putInt("session_id",id).putString("session_token",token)
+                    .putString("session_status","installing").remove("session_message")
+                    .putLong("session_started",System.currentTimeMillis()).commit()){"Unable to save update state"}
+                val callback=Intent(context,OsrUpdateResultReceiver::class.java).apply{
+                    action=SESSION_ACTION
+                    putExtra("osr_token",token)
+                }
+                // Explicit private receiver; Android must fill in session status and confirmation Intent.
+                val pending=PendingIntent.getBroadcast(context,id,callback,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+                session.commit(pending.intentSender)
+            }
+        }catch(failure:Exception){
+            runCatching{installer.abandonSession(id)}
+            cancelPending()
+            throw failure
+        }
+    }
     @Suppress("DEPRECATION")
     fun install(activity:Activity,release:Release):Boolean{
         if(!canInstall()){
@@ -162,6 +238,49 @@ internal class OsrUpdate(private val context:Context) {
             try{activity.startActivityForResult(fallback,INSTALL_REQUEST)}catch(failure:Exception){cancelPending();throw failure}
         }catch(e:Exception){cancelPending();throw e}
         return true
+    }
+}
+
+/** Session callbacks originate from the private, explicit PendingIntent given to Android. */
+class OsrUpdateResultReceiver:BroadcastReceiver(){
+    companion object{
+        private var confirmation:Pair<Int,Intent>?=null
+        internal fun hasConfirmation(id:Int)=confirmation?.first==id
+        internal fun takeConfirmation(id:Int):Intent?{
+            val item=confirmation?.takeIf{it.first==id}?:return null
+            confirmation=null
+            return item.second
+        }
+    }
+    @Suppress("DEPRECATION")
+    override fun onReceive(context:Context,intent:Intent){
+        if(intent.action!=OsrUpdate.SESSION_ACTION)return
+        val prefs=context.getSharedPreferences("osr_update_state",Context.MODE_PRIVATE)
+        val id=intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID,-1)
+        val token=intent.getStringExtra("osr_token")
+        if(id<0||id!=prefs.getInt("session_id",-1)||token.isNullOrBlank()||token!=prefs.getString("session_token",null))return
+        val status=intent.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE)
+        val edit=prefs.edit()
+        when(status){
+            PackageInstaller.STATUS_PENDING_USER_ACTION->{
+                val confirm=if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(Intent.EXTRA_INTENT,Intent::class.java)
+                    else intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if(confirm!=null){
+                    confirmation=id to confirm
+                    edit.putString("session_status","confirmation")
+                }else edit.putString("session_status","failed").putString("session_message","Android confirmation unavailable. Tap Install to retry.")
+            }
+            PackageInstaller.STATUS_SUCCESS->{
+                confirmation=null
+                edit.putString("session_status","success")
+            }
+            else->{
+                confirmation=null
+                edit.putString("session_status","failed")
+                    .putString("session_message",intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)?.take(100)?: "Android did not complete installation.")
+            }
+        }
+        edit.commit()
     }
 }
 
