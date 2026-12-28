@@ -1036,63 +1036,78 @@ class MainActivity: Activity() {
         if(!::reminderBox.isInitialized||!loggedIn)return
         reminderBox.removeAllViews()
         val card=column().apply{background=panelBg();setPadding(dp(12),dp(12),dp(12),dp(12))}
-        card.addView(txt("Upcoming alerts",15f,ink,true));space(card,5)
+        card.addView(txt("Upcoming reminders",15f,ink,true));space(card,5)
         if(reminderFetchedAt>0L)card.addView(txt("Last sync: "+SimpleDateFormat("dd MMM, HH:mm",Locale.US).apply{timeZone=OsrReminderRules.zone}.format(Date(reminderFetchedAt))+" IST",11f,muted))
+        fun deadline(a:JSONObject):String=OsrReminderRules.effectiveDate(
+            a.optString("type"),a.optString("date"),a.optJSONObject("details")?.optString("order_date").orEmpty())
         val alerts=jsonRows(reminderData.optJSONArray("alerts")).filter{
-            val days=OsrReminderRules.daysUntil(it.optString("date"))?:it.optInt("days_remaining",999)
+            val days=OsrReminderRules.daysUntil(deadline(it))?:999
             val type=OsrReminderRules.type(it.optString("type"))
             days in 0..3&&type in setOf("emi","due","statement","order_delivery","bank_statement")
-        }.sortedBy{it.optString("date")}
+        }.sortedBy{deadline(it)}
         fun alertRow(parent:LinearLayout,a:JSONObject){
-            val days=OsrReminderRules.daysUntil(a.optString("date"))?:a.optInt("days_remaining",0)
+            val date=deadline(a)
+            val type=OsrReminderRules.type(a.optString("type"))
+            val isEmi=type=="emi"
+            val days=OsrReminderRules.daysUntil(date)?:0
             val subtitle=when(days){0->"Today";1->"1 day left";else->"$days days left"}
-            val line=column().apply{setPadding(0,dp(8),0,dp(8))}
-            val upper=row()
-            upper.addView(txt(a.optString("title","Reminder"),13f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
-            upper.addView(txt(subtitle,12f,if(days==0)amber else gold,true));line.addView(upper)
+            val line=column().apply{
+                background=panelBg(8);setPadding(dp(10),dp(8),dp(10),dp(8))
+            }
+            val upper=row().apply{minimumHeight=dp(44);isClickable=true;isFocusable=true}
+            val title=a.optString("title","Reminder")
+            upper.addView(txt(title,13f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
+            upper.addView(txt(subtitle,12f,if(days==0)amber else gold,true))
+            val chevron=txt("⌄",18f,muted,true).apply{gravity=Gravity.CENTER}
+            upper.addView(chevron,LinearLayout.LayoutParams(dp(32),-2))
+            line.addView(upper)
+            val expanded=column().apply{visibility=View.GONE;setPadding(0,dp(2),0,dp(3))}
+            line.addView(expanded)
+            upper.contentDescription="$title, $subtitle, collapsed. Tap to expand."
+            upper.setOnClickListener{
+                val open=expanded.visibility!=View.VISIBLE
+                expanded.visibility=if(open)View.VISIBLE else View.GONE
+                chevron.text=if(open)"⌃" else "⌄"
+                upper.contentDescription="$title, $subtitle, ${if(open)"expanded. Tap to collapse." else "collapsed. Tap to expand."}"
+            }
             val body=a.optString("body")
-            if(body.isNotBlank())line.addView(txt(body,12f,muted).apply{setPadding(0,dp(3),0,0)})
+            if(!isEmi&&body.isNotBlank())expanded.addView(txt(body,12f,muted).apply{setPadding(0,dp(3),0,0)})
             val detail=a.optJSONObject("details")?:JSONObject()
             fun field(label:String,value:String){
                 if(value.isBlank())return
                 val item=row().apply{gravity=Gravity.TOP;setPadding(0,dp(4),0,dp(2))}
                 item.addView(txt(label,12f,muted),LinearLayout.LayoutParams(dp(106),-2))
                 item.addView(txt(value,12f,ink,true).apply{setTextIsSelectable(true)},LinearLayout.LayoutParams(0,-2,1f))
-                line.addView(item)
+                expanded.addView(item)
             }
             fun dateField(key:String,label:String){
                 val raw=detail.optString(key)
-                if(raw.isNotBlank()&&raw!=a.optString("date"))field(label,displayDateText(raw))
+                if(raw.isNotBlank()&&raw!=date)field(label,displayDateText(raw))
             }
             fun amountField(key:String,label:String){
                 val v=detail.optDouble(key,Double.NaN)
                 if(v.isFinite())field(label,money(v))
             }
-            field("Date",displayDateText(a.optString("date")))
+            field(if(isEmi)"Last date" else "Date",displayDateText(date))
             field("Order number",detail.optString("order_number"))
-            field("Bank / card",detail.optString("bank_name"))
-            val last4=detail.optString("card_last4").filter{it.isDigit()}.takeLast(4)
-            if(last4.length==4)field("Card number","•••• $last4")
-            amountField("amount",detail.optString("amount_label","Amount").ifBlank{"Amount"})
-            if(a.optString("type") in setOf("due","statement")&&!detail.optDouble("amount",Double.NaN).isFinite())field("Amount","Not recorded")
-            if(!detail.has("amount")||detail.optString("amount_label")!="Purchase amount")amountField("purchase_amount","Purchase amount")
-            if(!detail.has("amount")||detail.optString("amount_label")!="Sell amount")amountField("sell_amount","Sell amount")
+            field("Card number",OsrReminderRules.cardLabel(detail.optString("bank_name"),detail.optString("card_last4")))
+            val amountLabel=detail.optString("amount_label","Amount").ifBlank{"Amount"}
+            if(!isEmi||(!amountLabel.contains("purchase",true)&&!amountLabel.contains("sell",true))){
+                amountField("amount",amountLabel)
+            }
+            if(type in setOf("due","statement")&&!detail.optDouble("amount",Double.NaN).isFinite())field("Amount","Not recorded")
+            if(!isEmi){
+                if(!detail.has("amount")||amountLabel!="Purchase amount")amountField("purchase_amount","Purchase amount")
+                if(!detail.has("amount")||amountLabel!="Sell amount")amountField("sell_amount","Sell amount")
+            }
             dateField("order_date","Order date");dateField("delivery_date","Delivery date")
             dateField("statement_date","Statement date");dateField("due_date","Due date")
-            if(a.optString("type")=="emi"&&a.optString("window_end").isNotBlank()){
-                val end=OsrReminderRules.daysUntil(a.optString("window_end"))
-                if(end!=null&&end>=0)line.addView(txt("Reminder window ends in $end days",12f,muted))
-            }
-            if(a.has("close_days")&&!a.isNull("close_days")){
-                val left=a.optInt("close_days",-1)
-                if(left>=0)line.addView(txt("EMI closure: $left days remaining",12f,muted))
-            }
-            parent.addView(line);parent.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+            parent.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
         }
         if(alerts.isEmpty())card.addView(txt(when{reminderLoading->"Syncing reminders…";reminderError.isNotBlank()->"Reminders unavailable. Open Settings to retry.";else->"No upcoming alerts in the next 3 days."},12f,muted))
         alerts.take(5).forEach{alertRow(card,it)}
         if(alerts.size>5){space(card,5);card.addView(button("View all ${alerts.size} reminders",false).apply{setOnClickListener{
-            showTapDialog("Upcoming alerts","clock","Next 3 days"){body,_->alerts.forEach{alertRow(body,it)}}
+            showTapDialog("Upcoming reminders","clock","Next 3 days"){body,_->alerts.forEach{alertRow(body,it)}}
         }},LinearLayout.LayoutParams(-1,dp(40)))}
         reminderBox.addView(card);space(reminderBox,10)
         if(active.key in setOf("bank_accounts","cash_deposits")){
