@@ -35,7 +35,7 @@ internal class OsrUpdate(private val context:Context) {
     private val progressPrefs=context.getSharedPreferences("osr_update_state",Context.MODE_PRIVATE)
     data class Release(val version:String,val url:String,val bytes:Long,val sha:String)
     private val source="https://github.com/bsr-builds/web2apk/releases/download/"
-    private val pin="cab7615a51e0d5f60d6c73765b8c7f09e99fa3ebdf133583616ac35a4dfc11c6"
+    private val pin="2f2b6c3906f6f8603bbc7853bd17c05d87684afa197fbcc8c0ab4427d5f69b0a"
     private val versionPattern=Regex("[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}")
     private val allowedHosts=setOf("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com")
     private val maxBytes=64L*1024*1024
