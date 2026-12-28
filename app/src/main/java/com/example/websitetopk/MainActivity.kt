@@ -105,6 +105,17 @@ private class OsrApi(private val activity: Activity) {
         val query="?period="+period+"&year="+year+"-"+(year+1)+(if(monthly)"&month="+String.format(Locale.US,"%02d",month) else "")
         return read(open("/api/native/v1/dashboard/"+group+query,"GET"))
     }
+    fun dashboards(year:Int,monthly:Boolean,month:Int):JSONObject{
+        val names=listOf("orders","gift_cards","banking","billing")
+        val groups=try{
+            dashboard("all",year,monthly,month).getJSONObject("dashboards")
+        }catch(e:Exception){
+            if(e is SessionExpired||e.message !in setOf("Unknown dashboard.","Native API not deployed yet.","Response is too large."))throw e
+            JSONObject().apply{names.forEach{put(it,dashboard(it,year,monthly,month))}}
+        }
+        require(names.all{groups.optJSONObject(it)?.optBoolean("ok")==true}){"Incomplete dashboard snapshot."}
+        return groups
+    }
     fun detail(section:Section,key:String)=read(open("/api/native/v1/records/"+section.key+"/detail?key="+enc(key),"GET")).getJSONObject("record")
     fun logout(){try{read(open("/api/native/v1/logout","POST"))}finally{clear()}}
     private data class Upload(val field:String,val filename:String,val type:String,val bytes:ByteArray)
@@ -197,13 +208,25 @@ class MainActivity: Activity() {
     private var dashboard=JSONObject()
     private var fullDashboard=false
     private var analyticsPage=0
-    private var cacheKey=""
+    private var cacheKey="" // Period + group presently rendered.
+    private data class DashboardSnapshot(val groups:JSONObject,val fetchedAt:Long)
+    private val snapshots=linkedMapOf<String,DashboardSnapshot>()
+    private var snapshotEpoch=0
+    private var snapshotInFlight=false
+    private var formActive=false
+    private val syncIntervalMs=90_000L
+    private val syncHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val syncPoll=Runnable{if(loggedIn&&activityResumed&&ready){
+        if(formActive||drawer!=null)scheduleSnapshotSync(15_000L) else loadSection(navigate=false)
+    }}
+    private lateinit var syncStatus:TextView
     private val border get()=if(appearance.dark)0xff35465a.toInt() else 0xffe2e8f0.toInt()
     private fun panelBg(radius:Int=10)=GradientDrawable().apply{setColor(surface);cornerRadius=dp(radius).toFloat();setStroke(dp(1),border)}
     private fun jsonRows(arr:JSONArray?):List<JSONObject> = if(arr==null) emptyList() else (0 until arr.length()).mapNotNull{arr.optJSONObject(it)}
     private fun groupKey(s:Section=active)=when(s.key){"orders"->"orders";"gift_cards"->"gift_cards";"bank_accounts","debit_cards","cash_deposits"->"banking";else->"billing"}
     private fun periodYear()=yearValues[chosenYear.coerceIn(0,yearValues.lastIndex)]
-    private fun periodKey()=groupKey()+"/"+periodYear()+"/"+(if(monthly)monthValues[chosenMonth.coerceIn(0,11)] else 0)
+    private fun snapshotKey()=periodYear().toString()+"/"+(if(monthly)monthValues[chosenMonth.coerceIn(0,11)] else 0)
+    private fun periodKey()=groupKey()+"/"+snapshotKey()
 
     private lateinit var table:LinearLayout
     private lateinit var tableScroll:HorizontalScrollView
@@ -249,7 +272,6 @@ class MainActivity: Activity() {
     private lateinit var search:EditText
     private lateinit var progress:ProgressBar
     private lateinit var add:Button
-    private lateinit var refresh:Button
     private var active=sections[0]
     private var rows:List<JSONObject> = emptyList()
     private var visibleRows:List<JSONObject> = emptyList()
@@ -261,8 +283,6 @@ class MainActivity: Activity() {
     private var pendingFilePreview:((List<Uri>)->Unit)?=null
     private var activeAttachmentPreview:OsrAttachmentPreview?=null
     private val thumbnailExecutor=Executors.newSingleThreadExecutor()
-    private var pullStatus:TextView?=null
-    private var pullRefreshing=false
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     private fun rounded(c:Int,r:Int=14)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
     private fun uiFont(medium:Boolean=false)=appearance.font(medium)
@@ -548,10 +568,10 @@ class MainActivity: Activity() {
         if(activityResumed&&installingUpdate&&state.status!="success")installHandler.postDelayed(installPoll,500)
     }
     override fun onResume(){
-        super.onResume();activityResumed=true;refreshInstallSession()
+        super.onResume();activityResumed=true;refreshInstallSession();if(loggedIn&&ready)scheduleSnapshotSync(500L)
     }
     override fun onPause(){
-        activityResumed=false;installHandler.removeCallbacks(installPoll);super.onPause()
+        activityResumed=false;installHandler.removeCallbacks(installPoll);syncHandler.removeCallbacks(syncPoll);super.onPause()
     }
     private fun startVerifiedInstall(release:OsrUpdate.Release){
         if(updater.supportsSessionUpdate()){
@@ -609,7 +629,7 @@ class MainActivity: Activity() {
     }
     private fun showLogin(){
         val appVersion=updater.currentVersion()
-        tableFilters.clear();pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
+        tableFilters.clear();clearSnapshots();formActive=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
@@ -788,7 +808,7 @@ class MainActivity: Activity() {
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
         menu.addView(button("Logout",false).apply{withIcon("logout",goldLight);setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
-            closeDrawer();loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
+            closeDrawer();loggedIn=false;ready=false;requestGeneration++;clearSnapshots();dashboard=JSONObject();rows=emptyList();visibleRows=emptyList();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
         }},LinearLayout.LayoutParams(-1,dp(46)))
         return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(navy);addView(menu)}
     }
@@ -825,24 +845,8 @@ class MainActivity: Activity() {
         if(wide)shell.addView(navPanel(),LinearLayout.LayoutParams(dp(210),-1))
         val main=column();shell.addView(main,LinearLayout.LayoutParams(0,-1,1f))
         main.addView(header(!wide),LinearLayout.LayoutParams(-1,dp(64)))
-        pullRefreshing=false
-        val refreshContainer=FrameLayout(this)
-        val pullHint=txt("",13f,white,true).apply{
-            gravity=Gravity.CENTER;setPadding(dp(18),dp(10),dp(18),dp(10));background=rounded(accent,22);visibility=View.GONE
-        }
-        pullStatus=pullHint
-        val scroll=OsrRefreshScrollView(this,
-            canRefresh={loggedIn&&ready&&!loading&&drawer==null&&!pullRefreshing},
-            onPull={fraction->
-                if(!pullRefreshing){pullHint.visibility=if(fraction>0f)View.VISIBLE else View.GONE;pullHint.text=if(fraction>=1f)"Release to refresh" else "↓  Pull to refresh"}
-            },
-            onRefresh={
-                pullRefreshing=true;pullHint.text="Refreshing…";pullHint.visibility=View.VISIBLE;cacheKey="";loadSection()
-            }
-        ).apply{isFillViewport=true}
-        refreshContainer.addView(scroll,FrameLayout.LayoutParams(-1,-1))
-        refreshContainer.addView(pullHint,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(7)})
-        main.addView(refreshContainer,LinearLayout.LayoutParams(-1,0,1f))
+        val scroll=ScrollView(this).apply{isFillViewport=true}
+        main.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         content=column().apply{setPadding(dp(10),dp(10),dp(10),dp(16))};scroll.addView(content,FrameLayout.LayoutParams(-1,-2))
         filterPanel=column().apply{background=panelBg();setPadding(dp(12),dp(10),dp(12),dp(10))}
         val periodHeading=row();periodHeading.addView(txt("Financial period",14f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
@@ -858,8 +862,8 @@ class MainActivity: Activity() {
         selectors.addView(year,LinearLayout.LayoutParams(0,dp(44),1f))
         space(filterPanel,8);filterPanel.addView(selectors);content.addView(filterPanel);space(content,12)
         fun mode(){month.visibility=if(monthly)View.VISIBLE else View.GONE;monthButton.background=rounded(if(monthly)accent else goldBg,6);monthButton.setTextColor(if(monthly)white else gold);yearButton.background=rounded(if(!monthly)accent else goldBg,6);yearButton.setTextColor(if(!monthly)white else gold)}
-        monthButton.setOnClickListener{if(!monthly){monthly=true;mode();cacheKey="";loadSection()}}
-        yearButton.setOnClickListener{if(monthly){monthly=false;mode();cacheKey="";loadSection()}}
+        monthButton.setOnClickListener{if(!monthly){monthly=true;mode();loadSection()}}
+        yearButton.setOnClickListener{if(monthly){monthly=false;mode();loadSection()}}
         fun updateMonthOptions(){
             val labels=monthLabels()
             chosenMonth=chosenMonth.coerceIn(0,labels.lastIndex.coerceAtLeast(0))
@@ -868,19 +872,19 @@ class MainActivity: Activity() {
         }
         reset.setOnClickListener{
             monthly=false;chosenYear=0;chosenMonth=selectableMonths().lastIndex.coerceAtLeast(0)
-            year.setSelection(0);updateMonthOptions();statusFilter="";tableFilters.clear();mode();cacheKey="";loadSection()
+            year.setSelection(0);updateMonthOptions();statusFilter="";tableFilters.clear();mode();loadSection()
         }
         year.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(p:AdapterView<*>?){}
             override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){
-                if(pos!=chosenYear){chosenYear=pos;updateMonthOptions();if(ready){cacheKey="";loadSection()}}
+                if(pos!=chosenYear){chosenYear=pos;updateMonthOptions();if(ready){loadSection()}}
             }
         }
         month.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(p:AdapterView<*>?){}
             override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){
                 if(pos in selectableMonths().indices&&pos!=chosenMonth&&pos==month.selectedItemPosition){
-                    chosenMonth=pos;if(ready&&monthly){cacheKey="";loadSection()}
+                    chosenMonth=pos;if(ready&&monthly){loadSection()}
                 }
             }
         }
@@ -892,9 +896,10 @@ class MainActivity: Activity() {
         if(group.size>1){
             val tabs=row();group.forEach{section->tabs.addView(button(section.title,section==active).apply{textSize=controlSize(12f);setOnClickListener{switchSection(section)}},LinearLayout.LayoutParams(0,dp(46),1f).apply{rightMargin=dp(5)})};content.addView(tabs);space(content,10)
         }
-        val actions=row();refresh=button("Refresh",false).apply{withIcon("refresh");setOnClickListener{cacheKey="";loadSection()}}
+        val actions=row()
+        syncStatus=txt("Preparing all sections…",12f,muted).apply{maxLines=2}
         add=button(when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{withIcon("plus",goldLight);setOnClickListener{openForm(null)}}
-        actions.addView(refresh,LinearLayout.LayoutParams(0,dp(42),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
+        actions.addView(syncStatus,LinearLayout.LayoutParams(0,-2,1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
         val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
         summary=txt("",12f,white,true);box.addView(sectionHeader(sectionTitle(),sectionIcon(),summary),LinearLayout.LayoutParams(-1,-2))
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
@@ -933,31 +938,80 @@ class MainActivity: Activity() {
         search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){page=0;display()};override fun afterTextChanged(e:Editable?){} })
         sizes.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){pageSize=listOf(10,25,50)[pos];page=0;display()}}
         ready=true
-        if(cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display()}else loadSection()
+        loadSection()
     }
-    private fun finishPullRefresh(){pullRefreshing=false;pullStatus?.visibility=View.GONE}
+    private fun clearSnapshots(){
+        snapshotEpoch++;snapshotInFlight=false;snapshots.clear();cacheKey=""
+        syncHandler.removeCallbacks(syncPoll)
+    }
+    private fun scheduleSnapshotSync(delay:Long=syncIntervalMs){
+        syncHandler.removeCallbacks(syncPoll)
+        if(loggedIn&&activityResumed&&!isDestroyed)syncHandler.postDelayed(syncPoll,delay)
+    }
     private fun fail(e:Exception){
         if(e is SessionExpired){api.clear();showLogin();toast("Session expired. Sign in again.")}
         else toast(e.message?:"Request failed.")
     }
-    private fun loadSection(){
-        if(!loggedIn||!ready)return
-        val generation=++requestGeneration;val section=active;val group=groupKey();val yr=periodYear();val mm=monthValues[chosenMonth.coerceIn(0,11)];val isMonthly=monthly;val key=periodKey()
-        loading=true;loadError=false;fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
-        grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
-        display();progress.visibility=View.VISIBLE;add.isEnabled=false
+    private fun showSnapshot(snapshot:DashboardSnapshot,forceRender:Boolean=false){
+        val next=snapshot.groups.getJSONObject(groupKey())
+        val changed=cacheKey!=periodKey()
+        val redraw=forceRender||changed||(dashboard!==next&&dashboard.toString()!=next.toString())
+        if(changed){page=0;analyticsPage=0}
+        dashboard=next;fullDashboard=true;cacheKey=periodKey()
+        rows=jsonRows(next.optJSONObject("tables")?.optJSONArray(active.key))
+        loading=false;loadError=false;progress.visibility=View.GONE;add.isEnabled=!formActive
+        if(redraw){renderDashboard();display()}
+    }
+    private fun loadSection(navigate:Boolean=true){
+        if(!loggedIn||!ready||isDestroyed)return
+        if(navigate)requestGeneration++
+        val key=snapshotKey()
+        val cached=snapshots[key]
+        if(cached!=null){
+            showSnapshot(cached,navigate)
+            val remaining=syncIntervalMs-(android.os.SystemClock.elapsedRealtime()-cached.fetchedAt)
+            if(remaining>0){
+                syncStatus.text="All sections loaded · Auto-sync"
+                scheduleSnapshotSync(remaining)
+                return
+            }
+            syncStatus.text="Syncing in background…"
+        }else{
+            if(cacheKey!=periodKey()||!loading){
+                loading=true;loadError=false;fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
+                grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
+                display();progress.visibility=View.VISIBLE;add.isEnabled=false
+            }
+            syncStatus.text="Loading all sections…"
+        }
+        if(snapshotInFlight)return
+        if(!navigate&&formActive){scheduleSnapshotSync(15_000L);return}
+        snapshotInFlight=true
+        val epoch=snapshotEpoch;val yr=periodYear();val mm=monthValues[chosenMonth.coerceIn(0,11)];val isMonthly=monthly
         executor.execute{
-            try{
-                val data=try{api.dashboard(group,yr,isMonthly,mm)}catch(e:Exception){
-                    if(e.message!="Native API not deployed yet.")throw e
-                    JSONObject().put("legacy",true).put("tables",JSONObject().put(section.key,JSONArray(api.list(section))))
-                }
-                runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){
-                    dashboard=data;fullDashboard=!data.optBoolean("legacy");if(fullDashboard)cacheKey=key
-                    rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;finishPullRefresh();progress.visibility=View.GONE;add.isEnabled=true
-                    renderDashboard();display()
-                }}
-            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;display();fail(e)}}}
+            val result=runCatching{api.dashboards(yr,isMonthly,mm)}
+            runOnUiThread{
+                if(!loggedIn||epoch!=snapshotEpoch||isDestroyed)return@runOnUiThread
+                snapshotInFlight=false
+                result.fold(onSuccess={groups->
+                    val snapshot=DashboardSnapshot(groups,android.os.SystemClock.elapsedRealtime())
+                    snapshots.remove(key);snapshots[key]=snapshot
+                    while(snapshots.size>2)snapshots.remove(snapshots.keys.first())
+                    if(ready&&snapshotKey()==key){
+                        showSnapshot(snapshot)
+                        syncStatus.text="All sections loaded · Auto-sync"
+                        scheduleSnapshotSync()
+                    }else if(ready)loadSection(navigate=false)
+                },onFailure={error->
+                    if(error is SessionExpired){fail(error);return@fold}
+                    if(ready&&snapshotKey()==key){
+                        loading=false;progress.visibility=View.GONE
+                        if(snapshots[key]==null){loadError=true;add.isEnabled=false;display()}
+                        syncStatus.text="Connection interrupted · Retrying automatically"
+                        scheduleSnapshotSync(15_000L)
+                    }else if(ready)loadSection(navigate=false)
+                })
+            }
         }
     }
     private fun withinPeriod(obj:JSONObject):Boolean {
@@ -1467,22 +1521,28 @@ class MainActivity: Activity() {
             tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
-        if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Tap Refresh." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
+        if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Retrying automatically." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
         tableScroll.post{tableScroll.scrollTo(offset,0)}
         pages.text=if(loading)"Loading…" else if(loadError)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
         prev.isEnabled=page>0&&!loading;next.isEnabled=last<filtered.size&&!loading
     }
     private fun openForm(key:String?){
-        if(!loggedIn)return
+        if(!loggedIn||formActive||loading||loadError)return
         val section=active;val gen=requestGeneration
+        val snapshot=snapshots[snapshotKey()]?:return
+        val banks=if(section.key in setOf("cash_deposits","bill_payments"))jsonRows(snapshot.groups.optJSONObject("banking")?.optJSONObject("tables")?.optJSONArray("bank_accounts")) else emptyList()
+        val cards=if(section.key=="bill_payments")jsonRows(snapshot.groups.optJSONObject("billing")?.optJSONObject("tables")?.optJSONArray("credit_cards")) else emptyList()
+        formActive=true
+        if(key==null){form(section,null,JSONObject(),banks,cards);return}
         progress.visibility=View.VISIBLE;add.isEnabled=false
         executor.execute{
             try{
-                val detail=if(key==null)JSONObject() else api.detail(section,key)
-                val banks=if(section.key in setOf("cash_deposits","bill_payments"))api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
-                val cards=if(section.key=="bill_payments")api.list(sections.first{it.key=="credit_cards"}) else emptyList()
-                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards)}}
-            }catch(e:Exception){runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}}}
+                val detail=api.detail(section,key)
+                runOnUiThread{
+                    if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards)}
+                    else {formActive=false;if(loggedIn&&ready&&!isDestroyed)add.isEnabled=!loading&&!loadError}
+                }
+            }catch(e:Exception){runOnUiThread{formActive=false;if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}else if(loggedIn&&ready&&!isDestroyed)add.isEnabled=!loading&&!loadError}}
         }
     }
     private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>){
@@ -1776,7 +1836,7 @@ class MainActivity: Activity() {
                     if(!isDestroyed){
                         busy(false)
                         result.fold(
-                            onSuccess={message->dialog.dismiss();toast(if(deleting)"Deleted" else message);loadSection()},
+                            onSuccess={message->dialog.dismiss();toast(if(deleting)"Deleted" else message);clearSnapshots();loadSection()},
                             onFailure={error->
                                 if(error is SessionExpired)dialog.dismiss()
                                 fail(error as? Exception ?: Exception("Unable to complete the request.",error))
@@ -1809,7 +1869,7 @@ class MainActivity: Activity() {
                     mutate("delete",emptyMap(),emptyMap())
                 }.show()
         }
-        dialog.setOnDismissListener{pendingFileField=null;pendingFiles=null;pendingFileLabel=null;pendingFilePreview=null}
+        dialog.setOnDismissListener{formActive=false;pendingFileField=null;pendingFiles=null;pendingFileLabel=null;pendingFilePreview=null;if(loggedIn&&ready){add.isEnabled=!loading&&!loadError;scheduleSnapshotSync(500L)}}
         dialog.setContentView(shell);dialog.show();box.requestFocus()
         dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(620)),minOf((resources.displayMetrics.heightPixels*0.90).toInt(),dp(850)))}
     }
@@ -1848,5 +1908,5 @@ class MainActivity: Activity() {
             pendingFileField=null;pendingFiles=null;pendingFileLabel=null;pendingFilePreview=null
         }
     }
-    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;thumbnailExecutor.shutdownNow();installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;thumbnailExecutor.shutdownNow();installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;clearSnapshots();executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
