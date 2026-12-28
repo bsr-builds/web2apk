@@ -215,13 +215,13 @@ internal class OsrAttachmentPreview(
     private fun zoomBar(onZoom:(Float,Boolean)->Unit):LinearLayout{
         val bar=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(dp(6),dp(4),dp(6),dp(5))}
         bar.addView(control("−"){onZoom(.8f,false)}.apply{contentDescription="Zoom out"},LinearLayout.LayoutParams(0,dp(42),1f))
-        bar.addView(control("Fit width"){onZoom(1f,true)},LinearLayout.LayoutParams(0,dp(42),1.6f).apply{leftMargin=dp(4);rightMargin=dp(4)})
+        bar.addView(control("Fit screen"){onZoom(1f,true)},LinearLayout.LayoutParams(0,dp(42),1.6f).apply{leftMargin=dp(4);rightMargin=dp(4)})
         bar.addView(control("+"){onZoom(1.25f,false)}.apply{contentDescription="Zoom in"},LinearLayout.LayoutParams(0,dp(42),1f))
         return bar
     }
     private fun zoomPages(list:ListView,factor:Float,reset:Boolean){
         val adapter=pageAdapter?:return
-        val old=adapter.zoom;val next=if(reset)1f else (old*factor).coerceIn(.5f,3f)
+        val old=adapter.zoom;val next=if(reset)1f else (old*factor).coerceIn(.5f,20f)
         val first=list.firstVisiblePosition;val offset=list.getChildAt(0)?.top?:0
         adapter.zoom=next;adapter.notifyDataSetChanged()
         list.setSelectionFromTop(first,(offset*next/old).roundToInt())
@@ -245,7 +245,7 @@ internal class OsrAttachmentPreview(
                 contentDescription="Delete uploaded file"
                 val trash=activity.getDrawable(android.R.drawable.ic_menu_delete)?.mutate()
                 trash?.setTint(Color.WHITE);trash?.setBounds(0,0,dp(24),dp(24))
-                setCompoundDrawables(null,null,null,null);setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffb43842.toInt()))
+                setCompoundDrawables(null,null,null,null)
                 setPadding(dp(12),dp(12),dp(12),dp(12))
                 // Button icon is centered as a single compound drawable.
                 setCompoundDrawables(trash,null,null,null)
@@ -269,7 +269,7 @@ internal class OsrAttachmentPreview(
         val image=PreviewZoomView(activity)
         frame.addView(image,FrameLayout.LayoutParams(-1,-1))
         val pages=ListView(activity).apply{
-            visibility=View.GONE;divider=null;setPadding(0,0,0,dp(8));clipToPadding=false
+            visibility=View.GONE;divider=null;setPadding(0,0,0,0);clipToPadding=false
             isVerticalScrollBarEnabled=true;isScrollbarFadingEnabled=false
             setBackgroundColor(0xff101923.toInt())
         }
@@ -326,8 +326,9 @@ internal class OsrAttachmentPreview(
                     else{
                         image.visibility=View.GONE;pages.visibility=View.VISIBLE;pageLabel.visibility=View.VISIBLE
                         pageLabel.text="Page 1 / "+sizes.size
-                        val adapter=ContinuousPdfAdapter(sizes,dp(12)){index->renderPage(requireNotNull(file),index)}
+                        val adapter=ContinuousPdfAdapter(sizes,dp(4)){index->renderPage(requireNotNull(file),index)}
                         pageAdapter=adapter;pages.adapter=adapter
+                        pages.addOnLayoutChangeListener{_,l,t,r,b,ol,ot,or,ob->if(r-l!=or-ol||b-t!=ob-ot)adapter.notifyDataSetChanged()}
                         pages.setOnScrollListener(object:AbsListView.OnScrollListener{
                             override fun onScrollStateChanged(view:AbsListView?,state:Int){}
                             override fun onScroll(view:AbsListView?,first:Int,visible:Int,total:Int){if(total>0)pageLabel.text="Page "+(first+1)+" / "+total}
@@ -403,10 +404,12 @@ internal class OsrAttachmentPreview(
             activity.runOnUiThread{
                 if(closed||activity.isDestroyed)return@runOnUiThread
                 result.onSuccess{entries->
-                    val adapter=ContinuousPdfAdapter(entries.map{it.ratio},dp(8),entries.map{it.label}){index->
+                    val adapter=ContinuousPdfAdapter(entries.map{it.ratio},dp(4),entries.map{it.label}){index->
                         val entry=entries[index];entry.pdfPage?.let{renderPage(entry.source,it)}?:decodeImage(entry.source)
                     }
-                    pageAdapter=adapter;list.adapter=adapter;message.visibility=View.GONE;merge.isEnabled=true
+                    pageAdapter=adapter;list.adapter=adapter
+                    list.addOnLayoutChangeListener{_,l,t,r,b,ol,ot,or,ob->if(r-l!=or-ol||b-t!=ob-ot)adapter.notifyDataSetChanged()}
+                    message.visibility=View.GONE;merge.isEnabled=true
                 }.onFailure{message.text=it.message?.take(180)?:"Unable to preview selected files."}
             }
         }
@@ -415,9 +418,10 @@ internal class OsrAttachmentPreview(
     /** Lazily renders visible pages; ListView scrolls a long page and then subsequent pages without a page button. */
     private inner class ContinuousPdfAdapter(private val ratios:List<Double>,private val gap:Int,private val labels:List<String>?=null,private val renderer:(Int)->Bitmap):BaseAdapter(){
         var zoom=1f
-        private val defaultViewport=(activity.resources.displayMetrics.widthPixels-gap*2).coerceAtLeast(1)
+        private val defaultViewport=activity.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        private val defaultHeight=(activity.resources.displayMetrics.heightPixels-dp(135)).coerceAtLeast(1)
         private val cache=object:LruCache<Int,Bitmap>(24*1024*1024){override fun sizeOf(key:Int,value:Bitmap)=value.allocationByteCount}
-        private inner class Holder(val root:LinearLayout,val label:TextView,val scroller:HorizontalScrollView,val image:ImageView){
+        private inner class Holder(val root:LinearLayout,val label:TextView,val frame:FrameLayout,val image:ImageView){
             var job:Future<*>?=null;var index=-1
         }
         fun clear(){cache.evictAll()}
@@ -426,24 +430,27 @@ internal class OsrAttachmentPreview(
         override fun getItemId(position:Int)=position.toLong()
         override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View{
             val holder=convertView?.tag as? Holder ?:run{
-                val row=HorizontalScrollView(activity).apply{isFillViewport=false;setPadding(gap,gap/2,gap,gap/2);isHorizontalScrollBarEnabled=true}
+                val row=FrameLayout(activity).apply{setBackgroundColor(0xff101923.toInt())}
                 val iv=ImageView(activity).apply{scaleType=ImageView.ScaleType.FIT_CENTER;setBackgroundColor(Color.WHITE)}
-                row.addView(iv)
+                row.addView(iv,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
                 val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL}
                 val label=text("",12f).apply{gravity=Gravity.START;letterSpacing=0f;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(gap,gap,gap,0)}
                 root.addView(label,LinearLayout.LayoutParams(-1,-2));root.addView(row,LinearLayout.LayoutParams(-1,-2))
                 Holder(root,label,row,iv).also{root.tag=it}
             }
             holder.job?.cancel(false);holder.index=position
-            val viewport=if(parent.width>gap*2)parent.width-gap*2 else defaultViewport
-            val w=(viewport*zoom).roundToInt().coerceAtLeast(1)
-            val h=(w*ratios[position]).roundToInt().coerceAtLeast(1)
-            holder.image.layoutParams=FrameLayout.LayoutParams(w,h,if(w<viewport)Gravity.CENTER_HORIZONTAL else Gravity.LEFT)
+            val viewport=if(parent.width>0)parent.width else defaultViewport
+            // Page/attachment container remains centered within the fixed viewer. Long pages scroll only vertically.
+            val viewportHeight=(if(parent.height>0)parent.height else defaultHeight).coerceAtLeast(1)
+            val labelHeight=if(labels==null)0 else dp(34)
+            val availableHeight=(viewportHeight-labelHeight-gap).coerceAtLeast(1)
+            val size=PreviewGeometry.fit(viewport,availableHeight,ratios[position],zoom.toDouble())
+            holder.frame.layoutParams=LinearLayout.LayoutParams(-1,maxOf(availableHeight,size.height)).apply{bottomMargin=gap}
+            holder.image.layoutParams=FrameLayout.LayoutParams(size.width,size.height,Gravity.CENTER)
             holder.label.visibility=if(labels==null)View.GONE else View.VISIBLE
             holder.label.text=labels?.get(position).orEmpty()
             holder.image.contentDescription=labels?.get(position)?:"PDF page "+(position+1)
             holder.image.setImageDrawable(null)
-            holder.scroller.scrollTo(0,0)
             val cached=cache.get(position)
             if(cached!=null)holder.image.setImageBitmap(cached)
             else if(!closed)holder.job=worker.submit{
@@ -461,17 +468,28 @@ internal class OsrAttachmentPreview(
 
 }
 
-/** Pinch, drag, and fit are local bitmap operations; no external viewer is needed. */
+/** Fixed viewer: aspect-preserving fit-screen, pinch/zoom, and only vertical panning. */
 private class PreviewZoomView(context:android.content.Context):ImageView(context){
     private val transform=Matrix()
     private var bitmap:Bitmap?=null
     private var fit=1f
     private var zoom=1f
-    private var tx=0f;private var ty=0f
-    private var lastX=0f;private var lastY=0f
+    private var ty=0f
+    private var lastY=0f
+    private val scroller=OverScroller(context)
+    private val pan=GestureDetector(context,object:GestureDetector.SimpleOnGestureListener(){
+        override fun onDown(e:MotionEvent):Boolean{scroller.forceFinished(true);return true}
+        override fun onFling(e1:MotionEvent?,e2:MotionEvent,velocityX:Float,velocityY:Float):Boolean{
+            val b=bitmap?:return false
+            val content=b.height*fit*zoom
+            if(content<=height||detector.isInProgress)return false
+            scroller.fling(0,ty.roundToInt(),0,velocityY.roundToInt(),0,0,(height-content).roundToInt(),0)
+            postInvalidateOnAnimation();return true
+        }
+    })
     private val detector=ScaleGestureDetector(context,object:ScaleGestureDetector.SimpleOnScaleGestureListener(){
         override fun onScale(d:ScaleGestureDetector):Boolean{
-            scaleBy(d.scaleFactor,d.focusX,d.focusY);return true
+            scroller.forceFinished(true);scaleBy(d.scaleFactor,d.focusY);return true
         }
     })
     init{scaleType=ScaleType.MATRIX;setBackgroundColor(0xff101923.toInt());contentDescription="File preview"}
@@ -479,29 +497,35 @@ private class PreviewZoomView(context:android.content.Context):ImageView(context
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){super.onSizeChanged(w,h,oldw,oldh);resetZoom()}
     fun resetZoom(){
         val b=bitmap?:return;if(width<=0||height<=0)return
-        fit=width.toFloat()/b.width;zoom=1f
-        tx=0f;ty=if(b.height*fit>height)0f else (height-b.height*fit)/2f;applyMatrix()
+        scroller.forceFinished(true)
+        fit=minOf(width.toFloat()/b.width,height.toFloat()/b.height);zoom=1f
+        ty=(height-b.height*fit)/2f;applyMatrix()
     }
-    fun zoomBy(multiplier:Float)=scaleBy(multiplier,width/2f,height/2f)
-    private fun scaleBy(multiplier:Float,x:Float,y:Float){
-        if(bitmap==null)return
-        val next=(zoom*multiplier).coerceIn(.2f,5f);val ratio=next/zoom
-        tx=x-(x-tx)*ratio;ty=y-(y-ty)*ratio;zoom=next;applyMatrix()
+    fun zoomBy(multiplier:Float)=scaleBy(multiplier,height/2f)
+    private fun scaleBy(multiplier:Float,y:Float){
+        val b=bitmap?:return
+        if(width<=0||height<=0)return
+        val maxZoom=(width/(b.width*fit)).coerceIn(1f,20f)
+        val next=(zoom*multiplier).coerceIn(.5f,maxZoom);val ratio=next/zoom
+        ty=y-(y-ty)*ratio;zoom=next;applyMatrix()
     }
     private fun applyMatrix(){
         val b=bitmap?:return
         val w=b.width*fit*zoom;val h=b.height*fit*zoom
-        tx=if(w<=width)(width-w)/2f else tx.coerceIn(width-w,0f)
+        val tx=(width-w)/2f
         ty=if(h<=height)(height-h)/2f else ty.coerceIn(height-h,0f)
         transform.reset();transform.setScale(fit*zoom,fit*zoom);transform.postTranslate(tx,ty);imageMatrix=transform
     }
+    override fun computeScroll(){
+        if(scroller.computeScrollOffset()){ty=scroller.currY.toFloat();applyMatrix();postInvalidateOnAnimation()}
+    }
     override fun onTouchEvent(event:MotionEvent):Boolean{
-        detector.onTouchEvent(event)
+        detector.onTouchEvent(event);pan.onTouchEvent(event)
         when(event.actionMasked){
-            MotionEvent.ACTION_DOWN->{lastX=event.x;lastY=event.y;return true}
-            MotionEvent.ACTION_POINTER_UP->{val i=if(event.actionIndex==0)1 else 0;lastX=event.getX(i);lastY=event.getY(i)}
+            MotionEvent.ACTION_DOWN->{lastY=event.y;scroller.forceFinished(true);return true}
+            MotionEvent.ACTION_POINTER_UP->{val i=if(event.actionIndex==0)1 else 0;lastY=event.getY(i)}
             MotionEvent.ACTION_MOVE->if(!detector.isInProgress&&event.pointerCount==1){
-                tx+=event.x-lastX;ty+=event.y-lastY;lastX=event.x;lastY=event.y;applyMatrix()
+                ty+=event.y-lastY;lastY=event.y;applyMatrix()
             }
         }
         return true
