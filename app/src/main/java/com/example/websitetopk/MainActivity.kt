@@ -246,6 +246,11 @@ class MainActivity: Activity() {
     private var pendingFileField:String?=null
     private var pendingFiles:MutableMap<String,List<Uri>>?=null
     private var pendingFileLabel:TextView?=null
+    private var pendingFilePreview:((List<Uri>)->Unit)?=null
+    private var activeAttachmentPreview:OsrAttachmentPreview?=null
+    private val thumbnailExecutor=Executors.newSingleThreadExecutor()
+    private var pullStatus:TextView?=null
+    private var pullRefreshing=false
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     private fun rounded(c:Int,r:Int=14)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
     private fun uiFont(medium:Boolean=false)=appearance.font(medium)
@@ -582,7 +587,7 @@ class MainActivity: Activity() {
         panel.addView(card);renderUpdateControls()
     }
     private fun showLogin(){
-        loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
+        pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
@@ -800,8 +805,24 @@ class MainActivity: Activity() {
         if(wide)shell.addView(navPanel(),LinearLayout.LayoutParams(dp(210),-1))
         val main=column();shell.addView(main,LinearLayout.LayoutParams(0,-1,1f))
         main.addView(header(!wide),LinearLayout.LayoutParams(-1,dp(64)))
-        val scroll=ScrollView(this).apply{isFillViewport=true}
-        main.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        pullRefreshing=false
+        val refreshContainer=FrameLayout(this)
+        val pullHint=txt("",13f,white,true).apply{
+            gravity=Gravity.CENTER;setPadding(dp(18),dp(10),dp(18),dp(10));background=rounded(accent,22);visibility=View.GONE
+        }
+        pullStatus=pullHint
+        val scroll=OsrRefreshScrollView(this,
+            canRefresh={loggedIn&&ready&&!loading&&drawer==null&&!pullRefreshing},
+            onPull={fraction->
+                if(!pullRefreshing){pullHint.visibility=if(fraction>0f)View.VISIBLE else View.GONE;pullHint.text=if(fraction>=1f)"Release to refresh" else "↓  Pull to refresh"}
+            },
+            onRefresh={
+                pullRefreshing=true;pullHint.text="Refreshing…";pullHint.visibility=View.VISIBLE;cacheKey="";loadSection()
+            }
+        ).apply{isFillViewport=true}
+        refreshContainer.addView(scroll,FrameLayout.LayoutParams(-1,-1))
+        refreshContainer.addView(pullHint,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(7)})
+        main.addView(refreshContainer,LinearLayout.LayoutParams(-1,0,1f))
         content=column().apply{setPadding(dp(10),dp(10),dp(10),dp(16))};scroll.addView(content,FrameLayout.LayoutParams(-1,-2))
         filterPanel=column().apply{background=panelBg();setPadding(dp(12),dp(10),dp(12),dp(10))}
         val filterTitle=row();filterTitle.addView(txt("Financial period",14f,ink,true),LinearLayout.LayoutParams(0,-2,1f))
@@ -868,6 +889,7 @@ class MainActivity: Activity() {
         ready=true
         if(cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display()}else loadSection()
     }
+    private fun finishPullRefresh(){pullRefreshing=false;pullStatus?.visibility=View.GONE}
     private fun fail(e:Exception){
         if(e is SessionExpired){api.clear();showLogin();toast("Session expired. Sign in again.")}
         else toast(e.message?:"Request failed.")
@@ -886,10 +908,10 @@ class MainActivity: Activity() {
                 }
                 runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){
                     dashboard=data;fullDashboard=!data.optBoolean("legacy");if(fullDashboard)cacheKey=key
-                    rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;progress.visibility=View.GONE;add.isEnabled=true
+                    rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;finishPullRefresh();progress.visibility=View.GONE;add.isEnabled=true
                     renderDashboard();display()
                 }}
-            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;progress.visibility=View.GONE;display();fail(e)}}}
+            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;display();fail(e)}}}
         }
     }
     private fun withinPeriod(obj:JSONObject):Boolean {
@@ -1065,12 +1087,25 @@ class MainActivity: Activity() {
         "credit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_limit","Card Limit (₹)",130,true,true),Col("card_number","Card Number"),Col("statement_date","Stmt / Due",170),Col("total_payments","Total Payments",145,true,true),Col("payment_count","Payment Count",125),Col("status","Status"),Col("statement","Statement",135),Col("updated_at","Updated At",140))
         else->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Holder",135),Col("card_number","Card #",115),Col("debit_by","Debit By",190),Col("transaction_id","Reference #",150),Col("app_name","App"),Col("order_id","Order ID",140),Col("payment_amount","Amount (₹)",130,true,true),Col("screenshots","Screenshots",130),Col("payment_date","Date",130,false,true))
     }
+    private fun previewAttachment(name:String,local:Uri?=null,link:String?=null){
+        if(!loggedIn||isDestroyed)return
+        activeAttachmentPreview?.close()
+        activeAttachmentPreview=OsrAttachmentPreview(this,accent,uiFont()).also{it.show(name,local,link)}
+    }
+    private fun attachmentName(a:JSONObject,fallback:String):String=
+        a.optString("filename").ifBlank{a.optString("name")}.ifBlank{a.optString("path").substringAfterLast('/')}.ifBlank{fallback}.take(160)
     private fun openLinks(arr:JSONArray?){
-        val items=jsonRows(arr);if(items.isEmpty())return
-        AlertDialog.Builder(this).setTitle("Files").setItems(items.map{it.optString("name","Drive file")}.toTypedArray()){_,i->
-            val link=items[i].optString("link");val u=Uri.parse(link)
-            if(u.scheme=="https"&&u.host in listOf("drive.google.com","docs.google.com"))runCatching{startActivity(Intent(Intent.ACTION_VIEW,u))}
-        }.setNegativeButton("Close",null).show()
+        val items=jsonRows(arr).filter{OsrAttachmentPreview.isDriveLink(it.optString("link"))}
+        if(items.isEmpty()){toast("No supported uploaded files.");return}
+        val list=column().apply{setPadding(dp(12),dp(8),dp(12),dp(8))}
+        val dialog=AlertDialog.Builder(this).setTitle("Uploaded files").setView(ScrollView(this).apply{addView(list)}).setNegativeButton("Close",null).create()
+        items.forEachIndexed{i,a->
+            val name=attachmentName(a,"File "+(i+1));val line=row().apply{setPadding(0,dp(4),0,dp(4))}
+            line.addView(txt(name,13f,ink).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+            line.addView(button("View",false).apply{setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"))}},LinearLayout.LayoutParams(dp(76),dp(40)))
+            list.addView(line)
+        }
+        dialog.show()
     }
     private fun display(){
         if(!ready||!loggedIn)return
@@ -1090,7 +1125,9 @@ class MainActivity: Activity() {
         summary.text=IndianNumbers.units(filtered.size.toString())
         val heading=row().apply{setBackgroundColor(tableHeader)}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))}
-        heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(94),dp(40)));table.addView(heading)
+        val hasFileActions=active.key in setOf("orders","bill_payments","credit_cards")
+        val actionWidth=if(hasFileActions)170 else 94
+        heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(actionWidth),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
             val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
             for(c in cols){
@@ -1108,7 +1145,16 @@ class MainActivity: Activity() {
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{AlertDialog.Builder(this).setTitle(c.t).setMessage(v).setPositiveButton("Close",null).show()}
                 tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
-            tr.addView(button("Edit",false).apply{withIcon("edit",gold,14);setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(94),dp(42)))
+            val actions=row()
+            actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);setOnClickListener{openForm(value(obj,active.id))}},LinearLayout.LayoutParams(dp(84),dp(42)))
+            if(hasFileActions){
+                val attached=obj.optJSONArray(if(active.key=="orders")"files" else if(active.key=="bill_payments")"screenshots" else "statement")
+                actions.addView(button("View",false).apply{
+                    contentDescription="View uploaded files";isEnabled=attached!=null&&attached.length()>0
+                    setOnClickListener{openLinks(attached)}
+                },LinearLayout.LayoutParams(dp(82),dp(42)))
+            }
+            tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Tap Refresh." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
@@ -1185,19 +1231,59 @@ class MainActivity: Activity() {
             space(parent,5)
             val picker=row().apply{background=fieldBackground();setPadding(dp(4),dp(3),dp(6),dp(3))}
             val selected=txt("No file chosen",12f,muted).apply{setPadding(dp(8),0,0,0)}
+            val selectedRows=column()
+            fun updateSelected(uris:List<Uri>){
+                selectedRows.removeAllViews();selected.text=if(uris.isEmpty())"No file chosen" else uris.size.toString()+" file(s) selected"
+                uris.forEachIndexed{index,uri->
+                    val filename=OsrAttachmentPreview.displayName(this@MainActivity,uri)
+                    val line=row().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
+                    if(name!="pdfs"&&index<12){
+                        val thumb=ImageView(this@MainActivity).apply{scaleType=ImageView.ScaleType.CENTER_CROP;setBackgroundColor(border);contentDescription="Preview "+filename}
+                        line.addView(thumb,LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(8)})
+                        thumb.setOnClickListener{previewAttachment(filename,local=uri)}
+                        thumbnailExecutor.execute{
+                            val bitmap=runCatching{
+                                val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                                contentResolver.openInputStream(uri)?.use{android.graphics.BitmapFactory.decodeStream(it,null,bounds)}
+                                require(bounds.outWidth>0&&bounds.outHeight>0){"Unsupported image"}
+                                var sample=1
+                                while(maxOf(bounds.outWidth,bounds.outHeight)/sample>240)sample*=2
+                                contentResolver.openInputStream(uri)?.use{android.graphics.BitmapFactory.decodeStream(it,null,android.graphics.BitmapFactory.Options().apply{inSampleSize=sample})}
+                            }.getOrNull()
+                            runOnUiThread{if(!isDestroyed&&thumb.isAttachedToWindow&&bitmap!=null)thumb.setImageBitmap(bitmap)else bitmap?.recycle()}
+                        }
+                    }
+                    line.addView(txt(filename,12f,ink).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+                    line.addView(button("Preview",false).apply{setOnClickListener{previewAttachment(filename,local=uri)}},LinearLayout.LayoutParams(dp(84),dp(40)))
+                    line.addView(button("×",false).apply{
+                        contentDescription="Remove selected file";setTextColor(red)
+                        setOnClickListener{val remaining=files[name].orEmpty().filterIndexed{i,_->i!=index};files[name]=remaining;updateSelected(remaining)}
+                    },LinearLayout.LayoutParams(dp(40),dp(40)))
+                    selectedRows.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(5)})
+                }
+            }
             picker.addView(button("Choose files",false).apply{setOnClickListener{
-                pendingFileField=name;pendingFiles=files;pendingFileLabel=selected
+                pendingFileField=name;pendingFiles=files;pendingFileLabel=selected;pendingFilePreview={updateSelected(it)}
                 val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type=if(name=="pdfs")"application/pdf" else "image/*";putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)}
                 startActivityForResult(intent,721)
             }},LinearLayout.LayoutParams(-2,dp(40)))
             picker.addView(selected,LinearLayout.LayoutParams(0,-2,1f));parent.addView(picker)
+            parent.addView(selectedRows)
             val stored=if(name=="payment_screenshots")"screenshots" else name
             val existing=record.optJSONArray(stored)
-            if(existing!=null)for(i in 0 until existing.length()){
-                val a=existing.optJSONObject(i)?:continue;val link=a.optString("link")
-                val u=Uri.parse(link)
-                if(u.scheme=="https"&&u.host in listOf("drive.google.com","docs.google.com")){
-                    parent.addView(button("Open existing file "+(i+1),false).apply{setOnClickListener{runCatching{startActivity(Intent(Intent.ACTION_VIEW,u))}.onFailure{toast("No browser available.")}}})
+            if(existing!=null&&existing.length()>0){
+                parent.addView(txt("Uploaded files",12f,muted,true).apply{setPadding(0,dp(9),0,dp(4))})
+                for(i in 0 until existing.length()){
+                    val raw=existing.opt(i)
+                    val a=if(raw is JSONObject)raw else JSONObject().put("link",raw?.toString().orEmpty())
+                    val link=a.optString("link")
+                    if(OsrAttachmentPreview.isDriveLink(link)){
+                        val filename=attachmentName(a,if(name=="pdfs")"PDF "+(i+1) else "Screenshot "+(i+1))
+                        val line=row().apply{background=fieldBackground();setPadding(dp(8),dp(4),dp(4),dp(4))}
+                        line.addView(txt(filename,12f,ink).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+                        line.addView(button("View",false).apply{setOnClickListener{previewAttachment(filename,link=link)}},LinearLayout.LayoutParams(dp(76),dp(40)))
+                        parent.addView(line,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(4)})
+                    }
                 }
             }
             box.addView(parent,LinearLayout.LayoutParams(-1,-2))
@@ -1392,7 +1478,7 @@ class MainActivity: Activity() {
                     mutate("delete",emptyMap(),emptyMap())
                 }.show()
         }
-        dialog.setOnDismissListener{pendingFileField=null;pendingFiles=null;pendingFileLabel=null}
+        dialog.setOnDismissListener{pendingFileField=null;pendingFiles=null;pendingFileLabel=null;pendingFilePreview=null}
         dialog.setContentView(shell);dialog.show();box.requestFocus()
         dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(620)),minOf((resources.displayMetrics.heightPixels*0.90).toInt(),dp(850)))}
     }
@@ -1420,12 +1506,15 @@ class MainActivity: Activity() {
             }
             renderUpdateControls();return
         }
-        if(requestCode==721&&resultCode==RESULT_OK&&data!=null){
+        if(requestCode==721){
+            if(resultCode!=RESULT_OK||data==null){pendingFileField=null;pendingFiles=null;pendingFileLabel=null;pendingFilePreview=null;return}
             val uris=mutableListOf<Uri>()
             data.clipData?.let{for(i in 0 until it.itemCount)uris.add(it.getItemAt(i).uri)}?:data.data?.let{uris.add(it)}
             pendingFileField?.let{pendingFiles?.set(it,uris)}
             pendingFileLabel?.text=uris.size.toString()+" file(s) selected"
+            pendingFilePreview?.invoke(uris)
+            pendingFileField=null;pendingFiles=null;pendingFileLabel=null;pendingFilePreview=null
         }
     }
-    override fun onDestroy(){installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;thumbnailExecutor.shutdownNow();installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
