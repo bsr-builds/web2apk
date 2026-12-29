@@ -335,12 +335,12 @@ class MainActivity: Activity() {
         val fy=periodYear()
         return if(monthly)java.text.DateFormatSymbols(Locale.US).months[monthValues[chosenMonth.coerceIn(0,11)]-1]+" "+(if(monthValues[chosenMonth.coerceIn(0,11)]<4)fy+1 else fy) else "Financial year $fy–"+(fy+1)
     }
-    private fun chooseTablePdf(title:String,headers:List<String>,count:Int,cell:(Int,Int)->String,period:String=pdfPeriod(),note:String=""){
+    private fun chooseTablePdf(title:String,headers:List<String>,count:Int,cell:(Int,Int)->String,period:String=pdfPeriod(),note:String="",widths:List<Int> = headers.map{140}){
         if(!loggedIn||isDestroyed||pdfExporting||pendingTablePdf!=null)return
         if(count==0){toast("No records to export.");return}
         if(count>10000){toast("Select a smaller date range or apply filters.");return}
         try{
-            val snapshot=OsrTablePdf.Snapshot(title,period,headers,List(count){i->List(headers.size){j->cell(i,j)}},note)
+            val snapshot=OsrTablePdf.Snapshot(title,period,headers,List(count){i->List(headers.size){j->cell(i,j)}},note,widths)
             pendingTablePdf=snapshot;pendingPdfOwner=userEmail;pdfPickerInterrupted=false
             val name=title.replace(Regex("[^A-Za-z0-9]+"),"-").trim('-')+"-"+SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date())+".pdf"
             val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/pdf";putExtra(Intent.EXTRA_TITLE,name)}
@@ -1036,7 +1036,7 @@ class MainActivity: Activity() {
         tablePdfButton=tableExportIcon{
             if(!loading&&!loadError){
                 val data=visibleRows.toList();val cols=columns().filter{monthly||it.k!="statement"}
-                chooseTablePdf(sectionTitle(),cols.map{it.t},data.size,{i,j->OsrTablePdfRules.privateValue(cols[j].k,displayedCell(data[i],cols[j]))})
+                chooseTablePdf(sectionTitle(),cols.map{it.t},data.size,{i,j->OsrTablePdfRules.privateValue(cols[j].k,displayedCell(data[i],cols[j]))},widths=cols.map{it.w})
             }
         }.apply{isEnabled=false}
         dataHeader.addView(tablePdfButton,LinearLayout.LayoutParams(dp(44),dp(44)).apply{leftMargin=dp(4)})
@@ -1401,7 +1401,7 @@ class MainActivity: Activity() {
     }
     private fun chartDataTable(parent:LinearLayout,headings:List<Pair<String,Int>>,rowCount:Int,title:String,period:String=pdfPeriod(),note:String="",cell:(Int,Int)->String){
         val bar=row().apply{gravity=Gravity.END}
-        bar.addView(tableExportIcon(false){chooseTablePdf(title,headings.map{it.first},rowCount,cell,period,note)}.apply{isEnabled=rowCount>0},LinearLayout.LayoutParams(dp(44),dp(44)))
+        bar.addView(tableExportIcon(false){chooseTablePdf(title,headings.map{it.first},rowCount,cell,period,note,headings.map{it.second})}.apply{isEnabled=rowCount>0},LinearLayout.LayoutParams(dp(44),dp(44)))
         parent.addView(bar)
         pagedData(parent,rowCount){content,first,end->
             val table=column().apply{background=panelBg();clipToOutline=true}
@@ -1473,7 +1473,7 @@ class MainActivity: Activity() {
         body.addView(filterRow);space(body,6)
         val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
         fun analyticsCell(r:JSONObject,c:Col)=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k)
-        analyticsHeader.addView(tableExportIcon{chooseTablePdf("Stock Out & Cash Analytics",cols.map{it.t},filtered.size,{i,j->analyticsCell(filtered[i],cols[j])})}.apply{isEnabled=filtered.isNotEmpty()},LinearLayout.LayoutParams(dp(44),dp(44)))
+        analyticsHeader.addView(tableExportIcon{chooseTablePdf("Stock Out & Cash Analytics",cols.map{it.t},filtered.size,{i,j->analyticsCell(filtered[i],cols[j])},widths=cols.map{it.w})}.apply{isEnabled=filtered.isNotEmpty()},LinearLayout.LayoutParams(dp(44),dp(44)))
         val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
         val hd=row().apply{setBackgroundColor(tableHeader)};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(filtered.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,filtered.size)
