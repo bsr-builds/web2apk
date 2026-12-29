@@ -15,5 +15,10 @@ fun main(){
     check(OsrTablePdfRules.privateValue("account_number","")=="—")
     check(OsrTablePdfRules.privateValue("purchase","₹1,23,456.00")=="₹1,23,456.00")
     check(OsrTablePdfRules.privateValue("memo","Original line\nSecond line")=="Original line\nSecond line")
-    println("80 column counts and 9 privacy/display checks passed")
+    check(OsrTablePdfRules.cashbackPeriod(2026,"2026-12")=="December 2026")
+    check(OsrTablePdfRules.cashbackPeriod(2026,"2027-02")=="February 2027")
+    check(OsrTablePdfRules.cashbackPeriod(2026,"")=="Financial year 2026–2027")
+    check(OsrTablePdfRules.cashbackPeriod(2026,"2026-99")=="Financial year 2026–2027")
+    check(OsrTablePdfRules.CASHBACK_NOTE.contains("not verified"))
+    println("80 column counts and 14 privacy/display/period checks passed")
 }

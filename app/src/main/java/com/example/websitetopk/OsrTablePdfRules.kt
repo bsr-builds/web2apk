@@ -1,6 +1,14 @@
 package com.example.websitetopk
 
 internal object OsrTablePdfRules {
+    const val CASHBACK_NOTE="Calculated cashback from matching orders; actual bank credit is not verified."
+    fun cashbackPeriod(fy:Int,month:String):String{
+        val fallback="Financial year $fy–"+(fy+1)
+        val match=Regex("^(\\d{4})-(\\d{2})$").matchEntire(month)?:return fallback
+        val year=match.groupValues[1].toIntOrNull()?:return fallback
+        val m=match.groupValues[2].toIntOrNull()?:return fallback
+        return if(m in 1..12)java.text.DateFormatSymbols(java.util.Locale.US).months[m-1]+" "+year else fallback
+    }
     /** All column indices are included exactly once, with a stable row index in each group. */
     fun groups(count:Int):List<List<Int>> {
         require(count in 1..80)

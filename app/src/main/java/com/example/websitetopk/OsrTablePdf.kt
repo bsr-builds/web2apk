@@ -13,7 +13,7 @@ import kotlin.math.max
 
 /** Exports an immutable, already filtered native table; no network or broad storage access. */
 internal object OsrTablePdf {
-    data class Snapshot(val title:String,val period:String,val headers:List<String>,val rows:List<List<String>>) {
+    data class Snapshot(val title:String,val period:String,val headers:List<String>,val rows:List<List<String>>,val note:String="") {
         init {
             require(headers.isNotEmpty() && headers.size <= 80)
             require(rows.isNotEmpty() && rows.size <= 10000){"Select a smaller date range or apply filters (maximum 10,000 rows)."}
@@ -45,6 +45,7 @@ internal object OsrTablePdf {
         var page:PdfDocument.Page?=null
         var canvas:Canvas?=null
         var y=0
+        var tableStart=0
         val groups=OsrTablePdfRules.groups(snapshot.headers.size)
         fun rect(c:Canvas,l:Int,t:Int,r:Int,b:Int,color:Int){
             brush.color=color;brush.style=Paint.Style.FILL;c.drawRect(l.toFloat(),t.toFloat(),r.toFloat(),b.toFloat(),brush)
@@ -76,11 +77,16 @@ internal object OsrTablePdf {
                     text(c,snapshot.title.take(110),MARGIN+12f,50f,19f,Color.WHITE,true)
                     text(c,snapshot.period.take(150)+"  •  "+snapshot.rows.size+" records",MARGIN.toFloat(),84f,12f,ink)
                     text(c,"Columns "+(groupIndex+1)+" of "+groups.size,MARGIN.toFloat(),101f,11f,ink)
-                    y=TOP;rect(c,MARGIN,y,WIDTH-MARGIN,y+headHeight,tinted)
+                    y=TOP
+                    if(snapshot.note.isNotBlank()){
+                        val n=layout(snapshot.note,WIDTH-2*MARGIN-14)
+                        drawLayout(c,n,MARGIN+7f,y+5f);y+=n.height+12
+                    }
+                    rect(c,MARGIN,y,WIDTH-MARGIN,y+headHeight,tinted)
                     var x=MARGIN
                     headingLayouts.forEachIndexed{i,l->drawLayout(c,l,x+7f,y+7f);x+=allWidths[i]}
                     rect(c,MARGIN,y+headHeight-1,WIDTH-MARGIN,y+headHeight,border)
-                    y+=headHeight
+                    y+=headHeight;tableStart=y
                 }
                 begin()
                 snapshot.rows.forEachIndexed{index,row->
@@ -98,7 +104,7 @@ internal object OsrTablePdf {
                             end
                         }
                         if(ends.indices.none{ends[it]>lines[it]}){
-                            if(y==TOP+headHeight)throw IllegalArgumentException("A table cell is too large to export.")
+                            if(y==tableStart)throw IllegalArgumentException("A table cell is too large to export.")
                             begin();continue
                         }
                         val partHeights=values.mapIndexed{i,l->if(ends[i]>lines[i])l.getLineBottom(ends[i]-1)-l.getLineTop(lines[i]) else 0}

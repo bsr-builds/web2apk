@@ -280,6 +280,7 @@ class MainActivity: Activity() {
     private lateinit var tablePdfButton:ImageButton
     private var pendingTablePdf:OsrTablePdf.Snapshot?=null
     private var pendingPdfOwner=""
+    private var pdfPickerInterrupted=false
     private var pdfExporting=false
     private val pdfExecutor=Executors.newSingleThreadExecutor()
     private val TABLE_PDF_REQUEST=756
@@ -334,13 +335,13 @@ class MainActivity: Activity() {
         val fy=periodYear()
         return if(monthly)java.text.DateFormatSymbols(Locale.US).months[monthValues[chosenMonth.coerceIn(0,11)]-1]+" "+(if(monthValues[chosenMonth.coerceIn(0,11)]<4)fy+1 else fy) else "Financial year $fy–"+(fy+1)
     }
-    private fun chooseTablePdf(title:String,headers:List<String>,count:Int,cell:(Int,Int)->String,period:String=pdfPeriod()){
+    private fun chooseTablePdf(title:String,headers:List<String>,count:Int,cell:(Int,Int)->String,period:String=pdfPeriod(),note:String=""){
         if(!loggedIn||isDestroyed||pdfExporting||pendingTablePdf!=null)return
         if(count==0){toast("No records to export.");return}
         if(count>10000){toast("Select a smaller date range or apply filters.");return}
         try{
-            val snapshot=OsrTablePdf.Snapshot(title,period,headers,List(count){i->List(headers.size){j->cell(i,j)}})
-            pendingTablePdf=snapshot;pendingPdfOwner=userEmail
+            val snapshot=OsrTablePdf.Snapshot(title,period,headers,List(count){i->List(headers.size){j->cell(i,j)}},note)
+            pendingTablePdf=snapshot;pendingPdfOwner=userEmail;pdfPickerInterrupted=false
             val name=title.replace(Regex("[^A-Za-z0-9]+"),"-").trim('-')+"-"+SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date())+".pdf"
             val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/pdf";putExtra(Intent.EXTRA_TITLE,name)}
             startActivityForResult(intent,TABLE_PDF_REQUEST)
@@ -348,6 +349,8 @@ class MainActivity: Activity() {
     }
     private fun handleTablePdf(uri:Uri?){
         val snapshot=pendingTablePdf;val owner=pendingPdfOwner;pendingTablePdf=null;pendingPdfOwner=""
+        val interrupted=pdfPickerInterrupted;pdfPickerInterrupted=false
+        if(uri!=null&&(interrupted||snapshot==null)){toast("Export interrupted. Sign in if needed and export the table again.");return}
         if(uri==null||uri.scheme!="content"||snapshot==null||!loggedIn||owner!=userEmail||isDestroyed)return
         pdfExporting=true;toast("Creating table PDF…")
         pdfExecutor.execute{
@@ -414,7 +417,12 @@ class MainActivity: Activity() {
         val id=resources.getIdentifier(name,"style",packageName)
         setTheme(if(id!=0)id else if(appearance.dark)android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
     }
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putBoolean("tablePdfInPicker",pendingTablePdf!=null||pdfPickerInterrupted)
+        super.onSaveInstanceState(outState)
+    }
     override fun onCreate(state:Bundle?){
+        pdfPickerInterrupted=state?.getBoolean("tablePdfInPicker",false)==true
         appearance=OsrAppearance.load(this);applyAppearanceTheme()
         super.onCreate(state)
         OsrAttachmentMerge.prune(this)
@@ -1391,9 +1399,9 @@ class MainActivity: Activity() {
         }else render(data)
         return box
     }
-    private fun chartDataTable(parent:LinearLayout,headings:List<Pair<String,Int>>,rowCount:Int,title:String,cell:(Int,Int)->String){
+    private fun chartDataTable(parent:LinearLayout,headings:List<Pair<String,Int>>,rowCount:Int,title:String,period:String=pdfPeriod(),note:String="",cell:(Int,Int)->String){
         val bar=row().apply{gravity=Gravity.END}
-        bar.addView(tableExportIcon(false){chooseTablePdf(title,headings.map{it.first},rowCount,cell)}.apply{isEnabled=rowCount>0},LinearLayout.LayoutParams(dp(44),dp(44)))
+        bar.addView(tableExportIcon(false){chooseTablePdf(title,headings.map{it.first},rowCount,cell,period,note)}.apply{isEnabled=rowCount>0},LinearLayout.LayoutParams(dp(44),dp(44)))
         parent.addView(bar)
         pagedData(parent,rowCount){content,first,end->
             val table=column().apply{background=panelBg();clipToOutline=true}
@@ -1417,7 +1425,7 @@ class MainActivity: Activity() {
     private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>,transactions:List<JSONObject>?=null){
         showTapDialog(title+" · View Data","trend",labels.length().toString()+" rows · "+series.size+" series"){content,_->
             val headers=listOf("Period / Category" to 148)+series.map{it.optString("label") to 145}
-            chartDataTable(content,headers,labels.length(),title){i,j->if(j==0)labels.optString(i) else money(series[j-1].optJSONArray("data")?.optDouble(i,0.0)?:0.0)}
+            chartDataTable(content,headers,labels.length(),title,note=if(transactions!=null)OsrTablePdfRules.CASHBACK_NOTE else ""){i,j->if(j==0)labels.optString(i) else money(series[j-1].optJSONArray("data")?.optDouble(i,0.0)?:0.0)}
             if(transactions!=null){
                 space(content,16);content.addView(txt("Cashback Transactions",16f,ink,true));space(content,5)
                 content.addView(txt("Calculated cashback from matching orders; actual bank credit is not verified.",12f,muted));space(content,8)
@@ -1434,7 +1442,7 @@ class MainActivity: Activity() {
                         filteredBox.removeAllViews()
                         filteredBox.addView(txt(IndianNumbers.units(selected.size.toString())+" transactions · "+money(selected.sumOf{it.optDouble("cashback",0.0)}),12f,muted,true));space(filteredBox,6)
                         val cols=listOf("Order Date" to 132,"Order Number" to 168,"Platform" to 125,"Card" to 200,"Amount Spent" to 128,"Rate" to 80,"Cashback" to 125)
-                        chartDataTable(filteredBox,cols,selected.size,"Cashback Transactions"){i,j->
+                        chartDataTable(filteredBox,cols,selected.size,"Cashback Transactions",OsrTablePdfRules.cashbackPeriod(periodYear(),pick),OsrTablePdfRules.CASHBACK_NOTE){i,j->
                             val tx=selected[i]
                             when(j){
                                 0->displayDateText(tx.optString("order_date"));1->tx.optString("order_number");2->tx.optString("platform");3->tx.optString("card")
