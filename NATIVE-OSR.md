@@ -34,3 +34,6 @@ Settings entry is available only in the signed-in sidebar, with distinct Appeara
 
 ## Version 1.2.7
 Settings is now the top-right gear on signed-in pages only. One Appearance screen includes New Updates; there is no extra tab or Check Again button. The updater reports download percentage, verifies size/checksum/package/version/certificate, requests Android install permission/confirmation, and records a pending version so the next launch can verify the applied version. 22 palettes and 14 font styles retain existing saved selections. Backend unchanged.
+
+## Version 1.4.5
+Native PDF export icons on all record tables, Stock Out & Cash Analytics, deposit counts, and chart data tables. Exports the complete currently filtered and sorted rows (not just the displayed page), with repeating table headings, row numbers, landscape pages and readable column groups for wide tables. Currency and date formatting match the app. PINs, voucher numbers, card and account numbers are masked; no attachment URLs or editable action columns. Uses Android's destination picker and a private temporary document; no new permissions or server changes.

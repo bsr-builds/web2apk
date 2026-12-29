@@ -277,6 +277,12 @@ class MainActivity: Activity() {
     private var active=sections[0]
     private var rows:List<JSONObject> = emptyList()
     private var visibleRows:List<JSONObject> = emptyList()
+    private lateinit var tablePdfButton:ImageButton
+    private var pendingTablePdf:OsrTablePdf.Snapshot?=null
+    private var pendingPdfOwner=""
+    private var pdfExporting=false
+    private val pdfExecutor=Executors.newSingleThreadExecutor()
+    private val TABLE_PDF_REQUEST=756
     private var requestGeneration=0
     private var loggedIn=false
     private var pendingFilePreview:((List<Uri>)->Unit)?=null
@@ -318,6 +324,45 @@ class MainActivity: Activity() {
         "orders"->"orders";"gift_cards"->"gift";"bank_accounts"->"bank";"cash_deposits"->"money";else->"card"
     }
     // Website-style gold section bars, adapted to the compact native layout.
+    private fun tableExportIcon(light:Boolean=true,action:()->Unit)=ImageButton(this).apply{
+        setImageDrawable(icon("pdf",if(light)white else gold,22));scaleType=ImageView.ScaleType.CENTER_INSIDE
+        background=rounded(if(light)Color.TRANSPARENT else goldBg,8)
+        contentDescription="Export table as PDF";setOnClickListener{action()}
+        if(android.os.Build.VERSION.SDK_INT>=26)tooltipText=contentDescription
+    }
+    private fun pdfPeriod():String{
+        val fy=periodYear()
+        return if(monthly)java.text.DateFormatSymbols(Locale.US).months[monthValues[chosenMonth.coerceIn(0,11)]-1]+" "+(if(monthValues[chosenMonth.coerceIn(0,11)]<4)fy+1 else fy) else "Financial year $fy–"+(fy+1)
+    }
+    private fun chooseTablePdf(title:String,headers:List<String>,count:Int,cell:(Int,Int)->String,period:String=pdfPeriod()){
+        if(!loggedIn||isDestroyed||pdfExporting||pendingTablePdf!=null)return
+        if(count==0){toast("No records to export.");return}
+        if(count>10000){toast("Select a smaller date range or apply filters.");return}
+        try{
+            val snapshot=OsrTablePdf.Snapshot(title,period,headers,List(count){i->List(headers.size){j->cell(i,j)}})
+            pendingTablePdf=snapshot;pendingPdfOwner=userEmail
+            val name=title.replace(Regex("[^A-Za-z0-9]+"),"-").trim('-')+"-"+SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date())+".pdf"
+            val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/pdf";putExtra(Intent.EXTRA_TITLE,name)}
+            startActivityForResult(intent,TABLE_PDF_REQUEST)
+        }catch(e:Exception){pendingTablePdf=null;pendingPdfOwner="";toast(e.message?:"Unable to prepare PDF.")}
+    }
+    private fun handleTablePdf(uri:Uri?){
+        val snapshot=pendingTablePdf;val owner=pendingPdfOwner;pendingTablePdf=null;pendingPdfOwner=""
+        if(uri==null||uri.scheme!="content"||snapshot==null||!loggedIn||owner!=userEmail||isDestroyed)return
+        pdfExporting=true;toast("Creating table PDF…")
+        pdfExecutor.execute{
+            val result=runCatching{
+                val tmp=java.io.File.createTempFile("osr-table-",".pdf",cacheDir)
+                try{
+                    tmp.outputStream().use{OsrTablePdf.write(snapshot,it)}
+                    require(tmp.length()>0 && tmp.length()<=50L*1024*1024){"PDF is too large. Narrow the filters and retry."}
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                    contentResolver.openOutputStream(uri,"w")?.use{target->tmp.inputStream().use{it.copyTo(target)}}?:throw java.io.IOException("Unable to save PDF.")
+                }finally{tmp.delete()}
+            }
+            runOnUiThread{pdfExporting=false;if(!isDestroyed&&loggedIn&&owner==userEmail)toast(if(result.isSuccess)"Table PDF saved." else result.exceptionOrNull()?.message?:"PDF export failed.")}
+        }
+    }
     private fun sectionHeader(title:String,glyph:String,tail:TextView?=null):LinearLayout=row().apply{
         background=gradient();minimumHeight=dp(44);setPadding(dp(12),dp(10),dp(12),dp(10))
         val symbol=ImageView(this@MainActivity).apply{setImageDrawable(icon(glyph,white,19));scaleType=ImageView.ScaleType.CENTER_INSIDE;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
@@ -631,7 +676,7 @@ class MainActivity: Activity() {
     }
     private fun showLogin(){
         val appVersion=updater.currentVersion()
-        tableFilters.clear();pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
+        pendingTablePdf=null;pendingPdfOwner="";tableFilters.clear();pullStatus=null;pullRefreshing=false;activeAttachmentPreview?.close();activeAttachmentPreview=null;loggedIn=false;ready=false;updateText=null;updateButton=null;updateProgress=null;requestGeneration++;rows=emptyList();visibleRows=emptyList();drawer=null;cacheKey="";dashboard=JSONObject();fullDashboard=false
         setRoot();root.isFocusableInTouchMode=true;root.requestFocus()
         val compact=resources.configuration.screenWidthDp<=576
         val rem=13f
@@ -978,7 +1023,16 @@ class MainActivity: Activity() {
         add=button(when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{withIcon("plus",goldLight);setOnClickListener{openForm(null)}}
         actions.addView(refresh,LinearLayout.LayoutParams(0,dp(42),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
         val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
-        summary=txt("",12f,white,true);box.addView(sectionHeader(sectionTitle(),sectionIcon(),summary),LinearLayout.LayoutParams(-1,-2))
+        summary=txt("",12f,white,true)
+        val dataHeader=sectionHeader(sectionTitle(),sectionIcon(),summary)
+        tablePdfButton=tableExportIcon{
+            if(!loading&&!loadError){
+                val data=visibleRows.toList();val cols=columns().filter{monthly||it.k!="statement"}
+                chooseTablePdf(sectionTitle(),cols.map{it.t},data.size,{i,j->OsrTablePdfRules.privateValue(cols[j].k,displayedCell(data[i],cols[j]))})
+            }
+        }.apply{isEnabled=false}
+        dataHeader.addView(tablePdfButton,LinearLayout.LayoutParams(dp(44),dp(44)).apply{leftMargin=dp(4)})
+        box.addView(dataHeader,LinearLayout.LayoutParams(-1,-2))
         val controls=row().apply{setPadding(dp(10),dp(8),dp(10),dp(8))}
         search=EditText(this).apply{hint="Search "+active.title.lowercase(Locale.US);textSize=controlSize(12f);typeface=uiFont();setTextColor(ink);setHintTextColor(muted);includeFontPadding=false;setSingleLine(true);background=fieldBackground();setPadding(dp(10),0,dp(10),0)}
         val sizes=spinner(listOf("10","25","50"),listOf(10,25,50).indexOf(pageSize).coerceAtLeast(0))
@@ -1113,9 +1167,15 @@ class MainActivity: Activity() {
         if(active.key in setOf("bank_accounts","cash_deposits")){
             val bankRows=jsonRows(reminderData.optJSONArray("cash_deposits")).filter{it.optInt("count",0)>0||(it.optBoolean("limit_configured")&&!it.isNull("limit")&&it.optInt("limit",0)>0)}
             val panel=column().apply{background=panelBg();clipToOutline=true}
-            panel.addView(sectionHeader("Monthly cash deposits","bank"))
+            val depositsHeader=sectionHeader("Monthly cash deposits","bank");panel.addView(depositsHeader)
             val month=Calendar.getInstance(OsrReminderRules.zone)
             val period=SimpleDateFormat("MMMM yyyy",Locale.US).apply{timeZone=OsrReminderRules.zone}.format(month.time)
+            depositsHeader.addView(tableExportIcon{
+                chooseTablePdf("Monthly cash deposits",listOf("Bank account","Deposits","Limit","Left"),bankRows.size,{i,j->
+                    val b=bankRows[i];val count=b.optInt("count",0);val limit=b.optInt("limit",0).takeIf{b.optBoolean("limit_configured")&&!b.isNull("limit")&&it>0}
+                    when(j){0->b.optString("name","Bank account");1->IndianNumbers.units(count.toString());2->limit?.toString()?:"—";else->limit?.let{(it-count).coerceAtLeast(0).toString()}?:"—"}
+                },period)
+            }.apply{isEnabled=bankRows.isNotEmpty()},LinearLayout.LayoutParams(dp(44),dp(44)))
             panel.addView(txt(period+" · Actual recorded cash deposits",12f,muted).apply{setPadding(dp(12),dp(10),dp(12),dp(10))})
             if(bankRows.isEmpty()){
                 panel.addView(txt(if(reminderLoading)"Loading deposit counts…" else "No recorded cash deposits this month.",12f,muted).apply{setPadding(dp(12),dp(10),dp(12),dp(12))})
@@ -1331,7 +1391,10 @@ class MainActivity: Activity() {
         }else render(data)
         return box
     }
-    private fun chartDataTable(parent:LinearLayout,headings:List<Pair<String,Int>>,rowCount:Int,cell:(Int,Int)->String){
+    private fun chartDataTable(parent:LinearLayout,headings:List<Pair<String,Int>>,rowCount:Int,title:String,cell:(Int,Int)->String){
+        val bar=row().apply{gravity=Gravity.END}
+        bar.addView(tableExportIcon(false){chooseTablePdf(title,headings.map{it.first},rowCount,cell)}.apply{isEnabled=rowCount>0},LinearLayout.LayoutParams(dp(44),dp(44)))
+        parent.addView(bar)
         pagedData(parent,rowCount){content,first,end->
             val table=column().apply{background=panelBg();clipToOutline=true}
             val horizontal=HorizontalScrollView(this).apply{isFillViewport=true;addView(table,FrameLayout.LayoutParams(-2,-2))}
@@ -1354,7 +1417,7 @@ class MainActivity: Activity() {
     private fun showChartData(title:String,labels:JSONArray,series:List<JSONObject>,transactions:List<JSONObject>?=null){
         showTapDialog(title+" · View Data","trend",labels.length().toString()+" rows · "+series.size+" series"){content,_->
             val headers=listOf("Period / Category" to 148)+series.map{it.optString("label") to 145}
-            chartDataTable(content,headers,labels.length()){i,j->if(j==0)labels.optString(i) else money(series[j-1].optJSONArray("data")?.optDouble(i,0.0)?:0.0)}
+            chartDataTable(content,headers,labels.length(),title){i,j->if(j==0)labels.optString(i) else money(series[j-1].optJSONArray("data")?.optDouble(i,0.0)?:0.0)}
             if(transactions!=null){
                 space(content,16);content.addView(txt("Cashback Transactions",16f,ink,true));space(content,5)
                 content.addView(txt("Calculated cashback from matching orders; actual bank credit is not verified.",12f,muted));space(content,8)
@@ -1371,7 +1434,7 @@ class MainActivity: Activity() {
                         filteredBox.removeAllViews()
                         filteredBox.addView(txt(IndianNumbers.units(selected.size.toString())+" transactions · "+money(selected.sumOf{it.optDouble("cashback",0.0)}),12f,muted,true));space(filteredBox,6)
                         val cols=listOf("Order Date" to 132,"Order Number" to 168,"Platform" to 125,"Card" to 200,"Amount Spent" to 128,"Rate" to 80,"Cashback" to 125)
-                        chartDataTable(filteredBox,cols,selected.size){i,j->
+                        chartDataTable(filteredBox,cols,selected.size,"Cashback Transactions"){i,j->
                             val tx=selected[i]
                             when(j){
                                 0->displayDateText(tx.optString("order_date"));1->tx.optString("order_number");2->tx.optString("platform");3->tx.optString("card")
@@ -1390,7 +1453,8 @@ class MainActivity: Activity() {
     private fun renderCashAnalytics(data:List<JSONObject>){
         analyticsBox.removeAllViews()
         val box=column().apply{background=panelBg();clipToOutline=true}
-        box.addView(sectionHeader("Stock Out & Cash Analytics","trend"),LinearLayout.LayoutParams(-1,-2))
+        val analyticsHeader=sectionHeader("Stock Out & Cash Analytics","trend")
+        box.addView(analyticsHeader,LinearLayout.LayoutParams(-1,-2))
         val body=column().apply{setPadding(dp(10),dp(8),dp(10),dp(10))};box.addView(body)
         val filtered=data.filter{r->filterState("cash_analytics").matches("cash_analytics"){key->value(r,key)}}
         val filterRow=row()
@@ -1400,11 +1464,13 @@ class MainActivity: Activity() {
         },LinearLayout.LayoutParams(-2,dp(42)))
         body.addView(filterRow);space(body,6)
         val cols=listOf(Col("to_supply_val","To Supply",138),Col("stock_out_as_date","Stock Out",124),Col("model_names","Models",190),Col("quantity_pcs","Quantity",95),Col("cash_pending","Cash Pending",130,true),Col("cash_received","Cash Received",135,true),Col("receipts","Receipts / Tags",200),Col("order_numbers","Order Numbers",190))
+        fun analyticsCell(r:JSONObject,c:Col)=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k)
+        analyticsHeader.addView(tableExportIcon{chooseTablePdf("Stock Out & Cash Analytics",cols.map{it.t},filtered.size,{i,j->analyticsCell(filtered[i],cols[j])})}.apply{isEnabled=filtered.isNotEmpty()},LinearLayout.LayoutParams(dp(44),dp(44)))
         val grid=column();val scroll=HorizontalScrollView(this).apply{addView(grid,FrameLayout.LayoutParams(-2,-2))}
         val hd=row().apply{setBackgroundColor(tableHeader)};cols.forEach{c->hd.addView(centered(c.t,12f,muted,true),LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))};grid.addView(hd)
         analyticsPage=analyticsPage.coerceIn(0,maxOf(0,(filtered.size-1)/10));val start=analyticsPage*10;val end=minOf(start+10,filtered.size)
         for(r in filtered.subList(start,end)){
-            val line=row();for(c in cols){val text=if(c.num)money(r.optDouble(c.k,0.0)) else if(c.k=="quantity_pcs")IndianNumbers.units(value(r,c.k)) else if(c.k in displayedDateFields)displayDateText(value(r,c.k)) else value(r,c.k);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{showCellDetail(c.t,text,"Stock Out & Cash Analytics")}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
+            val line=row();for(c in cols){val text=analyticsCell(r,c);line.addView(centered(text.ifBlank{"—"},12f,ink).apply{setPadding(dp(5),dp(7),dp(5),dp(7));maxLines=5;setOnClickListener{showCellDetail(c.t,text,"Stock Out & Cash Analytics")}},LinearLayout.LayoutParams(dp(c.w),dp(76)))}
             grid.addView(line);grid.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())grid.addView(txt("No stock out / cash records",13f,muted).apply{setPadding(dp(8),dp(12),0,dp(12))})
@@ -1677,6 +1743,17 @@ class MainActivity: Activity() {
             }
         }
     }
+    private fun displayedCell(obj:JSONObject,c:Col):String{
+        val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
+        var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
+        if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
+        if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
+        if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
+        else if(c.k in setOf("deposit_count","payment_count"))v=IndianNumbers.units(v)
+        else if(c.k in displayedDateFields)v=displayDateText(v)
+        if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
+        return v
+    }
     private fun display(){
         if(!ready||!loggedIn)return
         tableFilterButton.text=filterTitle(active.key);tableFilterButton.isEnabled=!loading&&!loadError
@@ -1692,6 +1769,7 @@ class MainActivity: Activity() {
             "active"->value(it,"status").ifBlank{"Active"}.equals("Active",true);"closed"->value(it,"status").equals("Closed",true);else->true}}
         if(sort!=null){filtered=if(sort.num)filtered.sortedBy{it.optDouble(sort.k,0.0)} else filtered.sortedBy{value(it,sort.k)};if(sortDesc)filtered=filtered.reversed()}
         visibleRows=filtered
+        if(::tablePdfButton.isInitialized)tablePdfButton.isEnabled=!loading&&!loadError&&filtered.isNotEmpty()
         page=page.coerceIn(0,maxOf(0,(filtered.size-1)/pageSize))
         val first=page*pageSize;val last=minOf(first+pageSize,filtered.size)
         val offset=tableScroll.scrollX;table.removeAllViews()
@@ -1704,13 +1782,7 @@ class MainActivity: Activity() {
             val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
             for(c in cols){
                 val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
-                var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
-                if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
-                if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
-                if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
-                else if(c.k in setOf("deposit_count","payment_count"))v=IndianNumbers.units(v)
-                else if(c.k in displayedDateFields)v=displayDateText(v)
-                if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
+                val v=displayedCell(obj,c)
                 val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
@@ -2120,6 +2192,7 @@ class MainActivity: Activity() {
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==TABLE_PDF_REQUEST){handleTablePdf(if(resultCode==RESULT_OK)data?.data else null);return}
         if(requestCode==OsrAttachmentPreview.DOWNLOAD_REQUEST){activeAttachmentPreview?.onLegacyDownloadResult(if(resultCode==RESULT_OK)data?.data else null);return}
         if(requestCode==OsrUpdate.PERMISSION_REQUEST){
             waitingInstallPermission=false
@@ -2153,5 +2226,5 @@ class MainActivity: Activity() {
             if(picked.isNotEmpty())callback(picked)
         }
     }
-    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();pdfExecutor.shutdownNow();pendingTablePdf=null;pendingPdfOwner="";installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
