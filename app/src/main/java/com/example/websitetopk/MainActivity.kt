@@ -45,16 +45,21 @@ private val sections=listOf(
     Section("bill_payments","Bill Payments","id","card_id payment_amount payment_date debit_by transaction_id app_name order_id","app_name","payment_date","payment_amount")
 )
 
-private class OsrApi(private val activity: Activity) {
+private class OsrApi(private val activity: Activity,private val vault:OsrSessionVault) {
     private val root=BuildConfig.WEB_URL.trimEnd('/')
     private val origin=URI(root)
     private val cookies=CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER)
     private var csrf=""
+    private var verified=false
+    private var sessionCookie=""
+    private var cookieExpiry=0L
     init { require(origin.scheme=="https" && origin.host=="osr-qjr7.onrender.com" && origin.userInfo==null) }
-    fun clear(){cookies.cookieStore.removeAll();csrf=""}
+    fun clear(){cookies.cookieStore.removeAll();csrf="";verified=false;sessionCookie="";cookieExpiry=0L}
+    fun forget(){vault.clear();clear()}
     private fun enc(v:String)=URLEncoder.encode(v,"UTF-8")
     private fun endpoint(path:String)=URL(root+path)
     private fun open(path:String,method:String):HttpURLConnection {
+        if(verified&&path!="/api/native/v1/logout"&&vault.remaining()<=0)throw SessionExpired()
         val url=endpoint(path)
         val c=(url.openConnection() as HttpURLConnection).apply{
             requestMethod=method;instanceFollowRedirects=false;connectTimeout=20000;readTimeout=60000
@@ -65,11 +70,23 @@ private class OsrApi(private val activity: Activity) {
         cookies.get(url.toURI(),emptyMap()).forEach { (key,values)->if(key!=null)values.forEach{c.addRequestProperty(key,it)} }
         return c
     }
-    private fun cookie(c:HttpURLConnection){cookies.put(c.url.toURI(),c.headerFields.filterKeys{it!=null})}
+    private fun cookie(c:HttpURLConnection){
+        val headers=c.headerFields.filterKeys{it!=null}
+        cookies.put(c.url.toURI(),headers)
+        // Flask supplies an Expires/Max-Age on its permanent first-party session cookie.
+        // Capture only that cookie and its original server expiry, never extend it locally.
+        headers.entries.filter{it.key.equals("Set-Cookie",true)}.flatMap{it.value}.forEach{header->
+            runCatching{java.net.HttpCookie.parse(header)}.getOrDefault(emptyList()).filter{it.name=="session"}.forEach{item->
+                sessionCookie=item.value
+                cookieExpiry=if(item.maxAge>0)System.currentTimeMillis()+minOf(item.maxAge,900L)*1000L else 0L
+                if(verified&&cookieExpiry>0)vault.refresh(sessionCookie,cookieExpiry)
+            }
+        }
+    }
     private fun read(c:HttpURLConnection):JSONObject {
         try {
             val code=c.responseCode;cookie(c)
-            if(code==401 || code==403){clear();throw SessionExpired()}
+            if(code==401 || code==403){forget();throw SessionExpired()}
             val stream=if(code in 200..299)c.inputStream else c.errorStream
             val raw=stream?.use { input ->
                 val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192)
@@ -82,7 +99,7 @@ private class OsrApi(private val activity: Activity) {
         }finally{c.disconnect()}
     }
     fun login(email:String,password:String){
-        clear()
+        forget()
         val c=open("/login","POST")
         try{
             val data=("email="+enc(email)+"&password="+enc(password)).toByteArray(Charsets.UTF_8)
@@ -91,11 +108,29 @@ private class OsrApi(private val activity: Activity) {
             val status=c.responseCode;cookie(c)
             if(status !in 200..399)throw Exception("Login unavailable. Try again.")
         }finally{c.disconnect()}
+        validateSession()
+        if(!vault.start(email,sessionCookie,cookieExpiry))throw SessionExpired()
+        verified=true
+    }
+    private fun validateSession(){
         val answer=read(open("/api/native/v1/session","GET"))
         csrf=answer.optString("csrf")
-        if(csrf.isBlank())throw Exception("Session could not be verified.")
+        if(csrf.isBlank())throw SessionExpired()
         if(!answer.optBoolean("drive_connected"))throw Exception("Google Drive is disconnected on the server.")
     }
+    fun restore(saved:OsrSessionVault.Session){
+        clear()
+        val seconds=(saved.expiry-System.currentTimeMillis())/1000L
+        if(seconds<=0||vault.remaining()<=0)throw SessionExpired()
+        sessionCookie=saved.cookie;cookieExpiry=saved.expiry
+        cookies.cookieStore.add(origin,java.net.HttpCookie("session",saved.cookie).apply{
+            path="/";secure=true;isHttpOnly=true;version=0;maxAge=seconds
+        })
+        verified=true
+        validateSession()
+        if(vault.remaining()<=0)throw SessionExpired()
+    }
+    fun keepAlive(){validateSession()}
     fun list(section:Section):List<JSONObject>{
         val a=read(open("/api/native/v1/records/"+section.key,"GET")).optJSONArray("records")?:JSONArray()
         return (0 until a.length()).mapNotNull{a.optJSONObject(it)}
@@ -133,6 +168,7 @@ private class OsrApi(private val activity: Activity) {
         return result
     }
     fun deleteAttachment(section:Section,key:String,link:String):String{
+        vault.invalidateDashboard()
         require(section.key in setOf("orders","bill_payments","bank_accounts","credit_cards")&&key.isNotBlank()&&OsrAttachmentPreview.isDriveLink(link))
         val c=open("/api/native/v1/records/"+section.key+"/attachment-delete?key="+enc(key),"POST")
         try{
@@ -144,6 +180,7 @@ private class OsrApi(private val activity: Activity) {
     }
     fun mutate(section:Section,action:String,key:String?,fields:Map<String,String>,files:Map<String,List<Uri>>):String{
         // Validate all local attachments before opening the server write request.
+        vault.invalidateDashboard()
         val uploads=prepareUploads(files)
         val c=open("/api/native/v1/records/"+section.key+"/"+action+(key?.let{"?key="+enc(it)}?:""),"POST")
         try{
@@ -172,6 +209,14 @@ private class OsrApi(private val activity: Activity) {
 
 class MainActivity: Activity() {
     private lateinit var api:OsrApi
+    private lateinit var vault:OsrSessionVault
+    private val idleHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val idleCheck=Runnable{checkIdle()}
+    private var restoring=false
+    private var awaitingRetry=false
+    private var lastSessionCheck=0L
+    private var keepingAlive=false
+    private val sessionDialogs=java.util.Collections.newSetFromMap(java.util.WeakHashMap<android.app.Dialog,Boolean>())
     private val executor=Executors.newSingleThreadExecutor()
     private val updatesExecutor=Executors.newSingleThreadExecutor()
     private lateinit var updater:OsrUpdate
@@ -222,6 +267,9 @@ class MainActivity: Activity() {
     private var fullDashboard=false
     private var analyticsPage=0
     private var cacheKey=""
+    private var cachedReadOnly=false
+    private var cachedScope=""
+    private var cachedSaved=0L
     private val border get()=if(appearance.dark)0xff35465a.toInt() else 0xffe2e8f0.toInt()
     private fun panelBg(radius:Int=10)=GradientDrawable().apply{setColor(surface);cornerRadius=dp(radius).toFloat();setStroke(dp(1),border)}
     private fun jsonRows(arr:JSONArray?):List<JSONObject> = if(arr==null) emptyList() else (0 until arr.length()).mapNotNull{arr.optJSONObject(it)}
@@ -247,6 +295,9 @@ class MainActivity: Activity() {
     private var statusFilter=""
     private val tableFilters=mutableMapOf<String,OsrTableFilters.State>()
     private lateinit var tableFilterButton:Button
+    private lateinit var recordBox:LinearLayout
+    private lateinit var homeScroll:ScrollView
+    private val statusChips=mutableMapOf<String,Button>()
     private fun filterState(section:String)=tableFilters.getOrPut(section){OsrTableFilters.State()}
     private fun filterTitle(section:String)=filterState(section).count().let{if(it==0)"Filter" else "Filter ($it)"}
     private var userEmail=""
@@ -428,9 +479,116 @@ class MainActivity: Activity() {
         OsrAttachmentMerge.prune(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor=navy;window.navigationBarColor=navy
-        api=OsrApi(this);updater=OsrUpdate(this)
+        vault=OsrSessionVault(this);api=OsrApi(this,vault);updater=OsrUpdate(this)
         appliedUpdateVersion=updater.appliedVersion();appliedUpdateVersion?.let{updateStatus="Update applied · v"+it}
+        val saved=vault.restore()
+        if(saved!=null)restoreSession(saved)else showLogin()
+    }
+    private fun restoreSession(saved:OsrSessionVault.Session){
+        if(restoring)return
+        restoring=true;awaitingRetry=false;setRoot()
+        root.addView(blockingOverlay("VERIFYING SESSION...","Checking your existing sign-in"),LinearLayout.LayoutParams(-1,-1))
+        val current=api
+        executor.execute{
+            val result=runCatching{current.restore(saved)}
+            runOnUiThread{
+                if(isDestroyed||api!==current)return@runOnUiThread
+                restoring=false
+                if(result.isSuccess&&vault.remaining()>0){
+                    enterSession(saved.email,restoreCache=true)
+                }else if(result.exceptionOrNull() is SessionExpired||vault.remaining()<=0){
+                    lockSession(false)
+                }else{
+                    // No private data is displayed on a retryable connection failure.
+                    awaitingRetry=true;setRoot();root.gravity=Gravity.CENTER
+                    root.addView(txt("Unable to verify your existing session.",14f,ink,true))
+                    root.addView(button("Retry",true).apply{setOnClickListener{vault.restore()?.let{restoreSession(it)}?:lockSession(false)}})
+                    root.addView(button("Sign in again",false).apply{setOnClickListener{lockSession(false)}})
+                    idleHandler.removeCallbacks(idleCheck)
+                    idleHandler.postDelayed(idleCheck,vault.remaining().coerceAtLeast(1))
+                }
+            }
+        }
+    }
+    private fun enterSession(email:String,restoreCache:Boolean=false){
+        userEmail=email;OsrNotifications.activate(this,email);reminderData=JSONObject()
+        reminderFetchedAt=0L;reminderLoading=false;reminderError="";loggedIn=true
+        lastSessionCheck=android.os.SystemClock.elapsedRealtime()
+        if(restoreCache)restoreDashboardCache()
+        showHome();checkIdle()
+    }
+    private fun restoreDashboardCache(){
+        val cached=vault.cachedDashboard()?:return
+        val sect=sections.firstOrNull{it.key==cached.optString("section")}?:return
+        val parts=cached.optString("scope").split("/")
+        if(parts.size!=3||parts[0]!=groupKey(sect))return
+        val fy=parts[1].toIntOrNull()?:return
+        val m=parts[2].toIntOrNull()?:return
+        val idx=yearValues.indexOf(fy)
+        if(idx<0||m!=0&&m !in selectableMonths(fy))return
+        val data=cached.optJSONObject("dashboard")?:return
+        if(data.optJSONObject("tables")?.optJSONArray(sect.key)==null)return
+        active=sect;chosenYear=idx;monthly=m!=0;chosenMonth=if(monthly)monthValues.indexOf(m) else monthValues.indexOf(selectableMonths(fy).last())
+        dashboard=data;fullDashboard=true;cacheKey=periodKey();cachedScope=cacheKey
+        cachedReadOnly=true;cachedSaved=cached.optLong("saved")
+    }
+    private fun checkIdle(){
+        idleHandler.removeCallbacks(idleCheck)
+        if(!loggedIn&&!restoring&&!awaitingRetry)return
+        val remaining=vault.remaining()
+        if(remaining<=0){lockSession(true);return}
+        if(activityResumed)idleHandler.postDelayed(idleCheck,remaining)
+    }
+    private fun noteActivity(){
+        if(!loggedIn||!activityResumed)return
+        if(!vault.touch()){lockSession(true);return}
+        checkIdle()
+        val n=android.os.SystemClock.elapsedRealtime()
+        // Refresh the real server session only on genuine user interaction, not on a timer.
+        if(!keepingAlive&&n-lastSessionCheck>=5*60*1000L){
+            keepingAlive=true;lastSessionCheck=n;val current=api
+            executor.execute{
+                val result=runCatching{current.keepAlive()}
+                runOnUiThread{if(!isDestroyed&&api===current){keepingAlive=false;if(result.exceptionOrNull() is SessionExpired)lockSession(true)}}
+            }
+        }
+    }
+    override fun onUserInteraction(){super.onUserInteraction();noteActivity()}
+    private fun trackSessionDialog(dialog:android.app.Dialog){
+        if(!sessionDialogs.add(dialog))return
+        val w=dialog.window?:return
+        val cb=w.callback?:return
+        w.callback=object:android.view.Window.Callback by cb{
+            override fun dispatchTouchEvent(event:android.view.MotionEvent):Boolean{
+                noteActivity();return loggedIn&&cb.dispatchTouchEvent(event)
+            }
+            override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean{
+                noteActivity();return loggedIn&&cb.dispatchKeyEvent(event)
+            }
+        }
+    }
+    private fun trackInput(edit:EditText){
+        edit.addTextChangedListener(object:TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(edit.hasFocus()&&edit.hasWindowFocus())noteActivity()}
+            override fun afterTextChanged(e:Editable?){}
+        })
+    }
+    private fun lockSession(notify:Boolean,logout:Boolean=false){
+        idleHandler.removeCallbacks(idleCheck)
+        val old=api
+        vault.clear();loggedIn=false;restoring=false;awaitingRetry=false;keepingAlive=false;requestGeneration++
+        // Close private dialogs, including form/popup windows, before replacing the dashboard.
+        sessionDialogs.toList().forEach{runCatching{it.dismiss()}};sessionDialogs.clear()
+        hideFormBlocker();activeAttachmentPreview?.close();activeAttachmentPreview=null
+        pendingFilePreview=null;settingsAlertRefresh=null;notificationSwitch=null
+        reminderData=JSONObject();reminderFetchedAt=0L;reminderLoading=false;reminderError="";cachedReadOnly=false;cachedScope="";cachedSaved=0L
+        userEmail="";OsrNotifications.logout(this)
+        api=OsrApi(this,vault)
+        if(logout)executor.execute{runCatching{old.logout()}}
+        else old.clear()
         showLogin()
+        if(notify)toast("Session expired. Sign in again.")
     }
     private fun setRoot():LinearLayout {
         root=column().apply{setBackgroundColor(bg);fitsSystemWindows=true}
@@ -623,10 +781,10 @@ class MainActivity: Activity() {
         if(activityResumed&&installingUpdate&&state.status!="success")installHandler.postDelayed(installPoll,500)
     }
     override fun onResume(){
-        super.onResume();activityResumed=true;refreshInstallSession();if(loggedIn)refreshReminders()
+        super.onResume();activityResumed=true;checkIdle();refreshInstallSession();if(loggedIn)refreshReminders()
     }
     override fun onPause(){
-        activityResumed=false;installHandler.removeCallbacks(installPoll);super.onPause()
+        activityResumed=false;idleHandler.removeCallbacks(idleCheck);installHandler.removeCallbacks(installPoll);super.onPause()
     }
     private fun startVerifiedInstall(release:OsrUpdate.Release){
         if(updater.supportsSessionUpdate()){
@@ -762,8 +920,8 @@ class MainActivity: Activity() {
             val overlay=blockingOverlay("AUTHENTICATING...","Please wait while we verify your credentials")
             val frame=root.parent as? ViewGroup;frame?.addView(overlay,ViewGroup.LayoutParams(-1,-1))
             executor.execute{
-                try{api.login(user,pass);runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);password.input.text.clear();userEmail=user;OsrNotifications.activate(this@MainActivity,user);reminderData=JSONObject();reminderFetchedAt=0L;reminderLoading=false;reminderError="";loggedIn=true;showHome()}}}
-                catch(e:Exception){api.clear();runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);submitting=false;sign.isEnabled=true;status.visibility=View.VISIBLE;status.text=if(e is SessionExpired)"Incorrect credentials or session expired." else (e.message?:"Login failed.")}}}
+                try{api.login(user,pass);runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);password.input.text.clear();enterSession(user)}}}
+                catch(e:Exception){api.forget();runOnUiThread{if(!isDestroyed){frame?.removeView(overlay);submitting=false;sign.isEnabled=true;status.visibility=View.VISIBLE;status.text=if(e is SessionExpired)"Incorrect credentials or session expired." else (e.message?:"Login failed.")}}}
             }
         }
         sign.setOnClickListener{submit()}
@@ -900,7 +1058,7 @@ class MainActivity: Activity() {
             settingsAlertRefresh=null;notificationSwitch=null
             if(updateText===settingsUpdateText){updateText=previousText;updateButton=previousButton;updateProgress=previousProgress;renderUpdateControls()}
         }
-        dialog.setContentView(shell);dialog.show();dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(580)),minOf((resources.displayMetrics.heightPixels*0.87).toInt(),dp(760)))}
+        dialog.setContentView(shell);dialog.show();trackSessionDialog(dialog);dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(580)),minOf((resources.displayMetrics.heightPixels*0.87).toInt(),dp(760)))}
         refreshInstallSession();refreshReminders()
         if(!updateChecked&&!checkingUpdate&&!installingUpdate&&!waitingInstallPermission)checkUpdate()
     }
@@ -922,7 +1080,7 @@ class MainActivity: Activity() {
         acct.addView(txt("Account",12f,Color.rgb(203,213,225),true));space(acct,6);acct.addView(txt(userEmail,12f,white))
         menu.addView(acct);space(menu,12)
         menu.addView(button("Logout",false).apply{withIcon("logout",goldLight);setTextColor(white);background=rounded(Color.rgb(30,41,59),7);setOnClickListener{
-            closeDrawer();OsrNotifications.logout(this@MainActivity);reminderData=JSONObject();reminderFetchedAt=0L;reminderLoading=false;loggedIn=false;requestGeneration++;cacheKey="";dashboard=JSONObject();executor.execute{runCatching{api.logout()};runOnUiThread{if(!isDestroyed)showLogin()}}
+            closeDrawer();lockSession(false,logout=true)
         }},LinearLayout.LayoutParams(-1,dp(46)))
         return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(navy);addView(menu)}
     }
@@ -974,6 +1132,7 @@ class MainActivity: Activity() {
                 pullRefreshing=true;pullHint.text="Refreshing…";pullHint.visibility=View.VISIBLE;cacheKey="";loadSection()
             }
         ).apply{isFillViewport=true}
+        homeScroll=scroll
         refreshContainer.addView(scroll,FrameLayout.LayoutParams(-1,-1))
         refreshContainer.addView(pullHint,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(7)})
         main.addView(refreshContainer,LinearLayout.LayoutParams(-1,0,1f))
@@ -1030,11 +1189,11 @@ class MainActivity: Activity() {
         val actions=row();refresh=button("Refresh",false).apply{withIcon("refresh");setOnClickListener{cacheKey="";loadSection()}}
         add=button(when(active.key){"orders"->"Add Order";"gift_cards"->"Add Gift Card";"bank_accounts"->"Add Bank Account";"cash_deposits"->"Add Cash Deposit";"debit_cards"->"Add Debit Card";"credit_cards"->"Add Credit Card";else->"Add Bill Payment"}).apply{withIcon("plus",goldLight);setOnClickListener{openForm(null)}}
         actions.addView(refresh,LinearLayout.LayoutParams(0,dp(42),1f));actions.addView(add,LinearLayout.LayoutParams(-2,dp(42)).apply{leftMargin=dp(8)});content.addView(actions);space(content,8)
-        val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box)
+        val box=column().apply{background=panelBg();clipToOutline=true};content.addView(box);recordBox=box;statusChips.clear()
         summary=txt("",12f,white,true)
         val dataHeader=sectionHeader(sectionTitle(),sectionIcon(),summary)
         tablePdfButton=tableExportIcon{
-            if(!loading&&!loadError){
+            if(!cachedReadOnly&&!loading&&!loadError){
                 val data=visibleRows.toList();val cols=columns().filter{monthly||it.k!="statement"}
                 chooseTablePdf(sectionTitle(),cols.map{it.t},data.size,{i,j->OsrTablePdfRules.privateValue(cols[j].k,displayedCell(data[i],cols[j]))},widths=cols.map{it.w})
             }
@@ -1061,7 +1220,7 @@ class MainActivity: Activity() {
         }
         if(filters.isNotEmpty()){
             val r=row().apply{setPadding(dp(10),0,dp(10),dp(8))}
-            for((title,key) in filters)r.addView(button(title,key==statusFilter).apply{textSize=controlSize(11f);setOnClickListener{statusFilter=key;page=0;for(i in 0 until r.childCount){val b=r.getChildAt(i) as Button;b.setTextColor(if(b===this)white else gold);b.background=rounded(if(b===this)accent else goldBg,6)};display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
+            for((title,key) in filters)r.addView(button(title,key==statusFilter).apply{textSize=controlSize(11f);statusChips[key]=this;setOnClickListener{statusFilter=key;page=0;display()}},LinearLayout.LayoutParams(0,dp(36),1f).apply{rightMargin=dp(4)})
             box.addView(r)
         }
         progress=ProgressBar(this).apply{visibility=View.GONE;indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)};box.addView(progress,LinearLayout.LayoutParams(dp(30),dp(30)).apply{gravity=Gravity.CENTER})
@@ -1074,10 +1233,14 @@ class MainActivity: Activity() {
         space(content,12);analyticsBox=column();content.addView(analyticsBox)
         chartsBox=column();content.addView(chartsBox);alertsBox=column();content.addView(alertsBox)
         space(content,14);content.addView(centered("© "+today.get(Calendar.YEAR)+" OSR · Order Management System",11f,muted))
+        trackInput(search)
         search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){page=0;display()};override fun afterTextChanged(e:Editable?){} })
         sizes.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){pageSize=listOf(10,25,50)[pos];page=0;display()}}
         ready=true;refreshReminders()
-        if(cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display()}else loadSection()
+        if(cachedReadOnly&&cachedScope==periodKey()&&dashboard.optJSONObject("tables")?.optJSONArray(active.key)!=null){
+            rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=false
+            renderDashboard();display();loadSection()
+        }else if(!cachedReadOnly&&cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display();persistDashboardCache(periodKey(),active.key,dashboard)}else loadSection()
     }
     private fun refreshReminders(force:Boolean=false){
         if(!loggedIn||isDestroyed||reminderLoading)return
@@ -1089,7 +1252,7 @@ class MainActivity: Activity() {
                 if(isDestroyed||!loggedIn||owner!=userEmail){reminderLoading=false;return@runOnUiThread}
                 reminderLoading=false
                 result.onSuccess{data->reminderData=data;reminderFetchedAt=System.currentTimeMillis();OsrNotifications.cache(this@MainActivity,data.optJSONArray("alerts"))}
-                    .onFailure{reminderError=it.message?.take(100)?:"Unable to sync reminders."}
+                    .onFailure{if(it is SessionExpired){lockSession(true);return@runOnUiThread};reminderError=it.message?.take(100)?:"Unable to sync reminders."}
                 renderReminderCards();settingsAlertRefresh?.invoke()
             }
         }
@@ -1219,14 +1382,18 @@ class MainActivity: Activity() {
     }
     private fun finishPullRefresh(){pullRefreshing=false;pullStatus?.visibility=View.GONE}
     private fun fail(e:Exception){
-        if(e is SessionExpired){api.clear();showLogin();toast("Session expired. Sign in again.")}
+        if(e is SessionExpired){lockSession(true)}
         else toast(e.message?:"Request failed.")
     }
     private fun loadSection(){
         if(!loggedIn||!ready)return
         val generation=++requestGeneration;val section=active;val group=groupKey();val yr=periodYear();val mm=monthValues[chosenMonth.coerceIn(0,11)];val isMonthly=monthly;val key=periodKey()
-        loading=true;loadError=false;fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
-        grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
+        val keep=cachedReadOnly&&cachedScope==key&&dashboard.optJSONObject("tables")?.optJSONArray(section.key)!=null
+        loading=true;loadError=false
+        if(!keep){
+            cachedReadOnly=false;cachedScope="";fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
+            grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
+        }else showCacheNotice(true)
         display();progress.visibility=View.VISIBLE;add.isEnabled=false
         executor.execute{
             try{
@@ -1235,11 +1402,11 @@ class MainActivity: Activity() {
                     JSONObject().put("legacy",true).put("tables",JSONObject().put(section.key,JSONArray(api.list(section))))
                 }
                 runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){
-                    dashboard=data;fullDashboard=!data.optBoolean("legacy");if(fullDashboard)cacheKey=key
+                    dashboard=data;cachedReadOnly=false;cachedScope="";fullDashboard=!data.optBoolean("legacy");if(fullDashboard){cacheKey=key;persistDashboardCache(key,section.key,data)}
                     rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;finishPullRefresh();progress.visibility=View.GONE;add.isEnabled=true
                     renderDashboard();display();refreshReminders()
                 }}
-            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;display();fail(e)}}}
+            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;if(keep)showCacheNotice(false);display();fail(e)}}}
         }
     }
     private fun withinPeriod(obj:JSONObject):Boolean {
@@ -1253,6 +1420,13 @@ class MainActivity: Activity() {
     private fun delivered(o:JSONObject)=value(o,"is_delivered") in setOf("1","1.0","true","True")
     private fun inStock(o:JSONObject)=delivered(o)&&o.optDouble("sell",0.0)==0.0&&o.optDouble("cash_received",0.0)==0.0
     private fun cashPendingFilter(o:JSONObject)=OsrCashPendingFilter.matches(o.opt("cash_pending_filter") as? Boolean,o.opt("is_delivered"),value(o,"to_supply"),o.optDouble("sell",0.0),o.optDouble("cash_received",0.0))
+    private fun persistDashboardCache(scope:String,section:String,data:JSONObject){
+        executor.execute{vault.cacheDashboard(scope,section,data)}
+    }
+    private fun showCacheNotice(refreshing:Boolean){
+        dashboardNotice.text="Saved read-only snapshot · "+SimpleDateFormat("dd MMM, HH:mm",Locale.US).format(Date(cachedSaved))+(if(refreshing)" · Refreshing…" else " · Refresh failed. Tap Refresh.")
+        dashboardNotice.visibility=View.VISIBLE
+    }
     private fun renderDashboard(){
         grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews()
         if(!fullDashboard){
@@ -1260,6 +1434,7 @@ class MainActivity: Activity() {
             dashboardNotice.visibility=View.VISIBLE
             return
         }
+        if(cachedReadOnly)showCacheNotice(true)else dashboardNotice.visibility=View.GONE
         val metrics=jsonRows(dashboard.optJSONArray("metrics"))
         fun metricIcon(m:JSONObject):String{
             val name=m.optString("label").lowercase(Locale.ROOT)
@@ -1296,14 +1471,20 @@ class MainActivity: Activity() {
                 card.addView(body,LinearLayout.LayoutParams(0,-2,1f))
                 r.addView(card,LinearLayout.LayoutParams(0,-2,1f).apply{rightMargin=dp(if(i<pair.lastIndex)8 else 0)})
                 val filter=m.optString("filter")
-                if(filter.isNotEmpty()){card.isFocusable=true;card.setOnClickListener{statusFilter=if(filter=="all"||statusFilter==filter)"" else filter;page=0;display()}}
+                if(active.key=="orders"&&filter=="cash"){
+                    card.isFocusable=true;card.isClickable=true;card.contentDescription="Cash Pending, $value. Show matching orders."
+                    card.setOnClickListener{showCashPendingOrders()}
+                }else if(active.key=="orders"&&filter=="all"){
+                    card.isFocusable=true;card.isClickable=true;card.contentDescription="Total Orders, $value. Show all orders."
+                    card.setOnClickListener{showAllOrders()}
+                }else if(filter.isNotEmpty()){card.isFocusable=true;card.setOnClickListener{statusFilter=if(filter=="all"||statusFilter==filter)"" else filter;page=0;display()}}
             }
             if(centeredFirst)r.addView(Space(this),LinearLayout.LayoutParams(0,1,(columns-1)/2f))
             else if(pair.size<columns)for(j in pair.size until columns)r.addView(View(this),LinearLayout.LayoutParams(0,dp(76),1f).apply{leftMargin=dp(8)})
             grid.addView(r,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
         }
         val analytics=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray("cash_analytics"))
-        if(groupKey()=="orders")renderCashAnalytics(analytics)
+        if(groupKey()=="orders"&&!cachedReadOnly)renderCashAnalytics(analytics)
         val charts=jsonRows(dashboard.optJSONArray("charts"))
         val perRow=if(resources.configuration.screenWidthDp>=900)2 else 1
         charts.chunked(perRow).forEach{pair->
@@ -1502,7 +1683,7 @@ class MainActivity: Activity() {
     private fun previewAttachment(name:String,local:Uri?=null,link:String?=null,section:Section?=null,key:String?=null,onDeleted:(()->Unit)?=null){
         if(!loggedIn||isDestroyed)return
         activeAttachmentPreview?.close()
-        val viewer=OsrAttachmentPreview(this,accent,uiFont())
+        val viewer=OsrAttachmentPreview(this,accent,uiFont(),::trackSessionDialog)
         activeAttachmentPreview=viewer
         val remove:(()->Unit)?=if(local==null&&link!=null&&section!=null&&!key.isNullOrBlank()&&section.key in setOf("orders","bill_payments","bank_accounts","credit_cards")){
             {confirmDeleteAttachment(viewer,section,key,link,name,onDeleted)}
@@ -1550,7 +1731,7 @@ class MainActivity: Activity() {
                 }
             }
         }
-        confirmation.setContentView(shell);confirmation.show()
+        confirmation.setContentView(shell);confirmation.show();trackSessionDialog(confirmation)
         confirmation.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);addFlags(WindowManager.LayoutParams.FLAG_SECURE);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(500)),ViewGroup.LayoutParams.WRAP_CONTENT)}
     }
     private fun attachmentName(a:JSONObject,fallback:String):String=
@@ -1630,7 +1811,7 @@ class MainActivity: Activity() {
                         val parts=current().split("-")
                         if(parts.size==3)runCatching{cal.set(parts[0].toInt(),parts[1].toInt()-1,parts[2].toInt())}
                         val d=android.app.DatePickerDialog(this,{_,y,m,day->assign(String.format(Locale.US,"%04d-%02d-%02d",y,m+1,day))},cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH))
-                        d.datePicker.maxDate=System.currentTimeMillis();d.show()
+                        d.datePicker.maxDate=System.currentTimeMillis();d.show();trackSessionDialog(d)
                     }
                     line.addView(pick,LinearLayout.LayoutParams(0,dp(46),1f))
                     line.addView(button("×",false).apply{contentDescription="Clear "+label;setOnClickListener{assign("")}},LinearLayout.LayoutParams(dp(40),dp(46)).apply{leftMargin=dp(4)})
@@ -1672,7 +1853,7 @@ class MainActivity: Activity() {
             if(draft.from.isNotBlank()&&draft.to.isNotBlank()&&draft.from>draft.to){toast("From date must be before To date.");return@setOnClickListener}
             tableFilters[section]=draft.copyState();dialog.dismiss();onApply()
         }
-        dialog.setContentView(shell);dialog.show()
+        dialog.setContentView(shell);dialog.show();trackSessionDialog(dialog)
         dialog.window?.apply{
             setBackgroundDrawableResource(android.R.color.transparent);addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -1707,7 +1888,7 @@ class MainActivity: Activity() {
         shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{gravity=Gravity.END;setPadding(dp(14),dp(8),dp(14),dp(10))}
         footer.addView(button("Close").apply{setOnClickListener{dialog.dismiss()}},LinearLayout.LayoutParams(dp(108),dp(44)));shell.addView(footer)
-        dialog.setContentView(shell);dialog.show()
+        dialog.setContentView(shell);dialog.show();trackSessionDialog(dialog)
         dialog.window?.apply{
             setBackgroundDrawableResource(android.R.color.transparent)
             addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -1762,8 +1943,29 @@ class MainActivity: Activity() {
         if(c.k=="profit_loss"&&obj.optDouble("sell",0.0)<=0)v="—"
         return v
     }
+    private fun showAllOrders(){
+        if(!loggedIn||!ready||(!cachedReadOnly&&(loading||loadError))||active.key!="orders")return
+        statusFilter="";tableFilters.remove("orders");page=0;search.setText("");display()
+        scrollToOrders("Showing all orders")
+    }
+    private fun showCashPendingOrders(){
+        if(!loggedIn||!ready||(!cachedReadOnly&&(loading||loadError))||active.key!="orders")return
+        // Website retains global text search and sort, replacing prior custom filters.
+        statusFilter="cash";page=0;tableFilters.remove("orders")
+        display()
+        scrollToOrders(if(visibleRows.isEmpty())"No matching cash pending orders" else "${visibleRows.size} cash pending orders")
+    }
+    private fun scrollToOrders(message:String){
+        val current=recordBox
+        val scrollingTable=tableScroll
+        scrollingTable.post{scrollingTable.scrollTo(0,0)}
+        homeScroll.post{if(loggedIn&&active.key=="orders"&&recordBox===current){
+            homeScroll.smoothScrollTo(0,current.top+content.top);toast(message)
+        }}
+    }
     private fun display(){
         if(!ready||!loggedIn)return
+        statusChips.forEach{(key,b)->b.setTextColor(if(key==statusFilter)white else gold);b.background=rounded(if(key==statusFilter)accent else goldBg,6);b.isSelected=key==statusFilter}
         tableFilterButton.text=filterTitle(active.key);tableFilterButton.isEnabled=!loading&&!loadError
         val base=rows.filter{withinPeriod(it)}
         val extra=filterState(active.key)
@@ -1777,7 +1979,7 @@ class MainActivity: Activity() {
             "active"->value(it,"status").ifBlank{"Active"}.equals("Active",true);"closed"->value(it,"status").equals("Closed",true);else->true}}
         if(sort!=null){filtered=if(sort.num)filtered.sortedBy{it.optDouble(sort.k,0.0)} else filtered.sortedBy{value(it,sort.k)};if(sortDesc)filtered=filtered.reversed()}
         visibleRows=filtered
-        if(::tablePdfButton.isInitialized)tablePdfButton.isEnabled=!loading&&!loadError&&filtered.isNotEmpty()
+        if(::tablePdfButton.isInitialized)tablePdfButton.isEnabled=!cachedReadOnly&&!loading&&!loadError&&filtered.isNotEmpty()
         page=page.coerceIn(0,maxOf(0,(filtered.size-1)/pageSize))
         val first=page*pageSize;val last=minOf(first+pageSize,filtered.size)
         val offset=tableScroll.scrollX;table.removeAllViews()
@@ -1802,18 +2004,18 @@ class MainActivity: Activity() {
             val section=active;val key=value(obj,section.id)
             if(copyActions){
                 val objectName=if(section.key=="orders")"Order" else "Gift Card"
-                actions.addView(recordActionIcon("copy","Copy $objectName to Add form",key.isNotBlank()){openForm(null,copyFrom=key)},LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(4)})
-                actions.addView(recordActionIcon("edit","Edit $objectName",key.isNotBlank()){openForm(key)},LinearLayout.LayoutParams(dp(48),dp(48)))
+                actions.addView(recordActionIcon("copy","Copy $objectName to Add form",key.isNotBlank()&&!cachedReadOnly){openForm(null,copyFrom=key)},LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(4)})
+                actions.addView(recordActionIcon("edit","Edit $objectName",key.isNotBlank()&&!cachedReadOnly){openForm(key)},LinearLayout.LayoutParams(dp(48),dp(48)))
             }else{
-                actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank();setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
+                actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank()&&!cachedReadOnly;setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
             }
             tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(if(copyActions)54 else 48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
-        if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Tap Refresh." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
+        if(filtered.isEmpty())table.addView(txt(if(loading&&!cachedReadOnly)"Loading records…" else if(loadError&&!cachedReadOnly)"Unable to load records. Tap Refresh." else if(active.key=="orders"&&statusFilter=="cash")"No matching cash pending orders" else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
         tableScroll.post{tableScroll.scrollTo(offset,0)}
-        pages.text=if(loading)"Loading…" else if(loadError)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
-        prev.isEnabled=page>0&&!loading;next.isEnabled=last<filtered.size&&!loading
+        pages.text=if(loading&&!cachedReadOnly)"Loading…" else if(loadError&&!cachedReadOnly)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
+        prev.isEnabled=page>0&&(!loading||cachedReadOnly);next.isEnabled=last<filtered.size&&(!loading||cachedReadOnly)
     }
     private fun recordActionIcon(name:String,description:String,enabled:Boolean,action:()->Unit)=ImageButton(this).apply{
         setImageDrawable(icon(name,gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
@@ -1822,7 +2024,7 @@ class MainActivity: Activity() {
         setOnClickListener{action()}
     }
     private fun openForm(key:String?,copyFrom:String?=null){
-        if(!loggedIn||!add.isEnabled)return
+        if(!loggedIn||!add.isEnabled||cachedReadOnly)return
         val section=active;val gen=requestGeneration
         val copying=copyFrom!=null
         if(copying&&(key!=null||section.key !in setOf("orders","gift_cards")||copyFrom.isNullOrBlank()))return
@@ -1929,7 +2131,7 @@ class MainActivity: Activity() {
                 val uris=files[name].orEmpty().toList()
                 if(uris.isEmpty())return
                 activeAttachmentPreview?.close()
-                val viewer=OsrAttachmentPreview(this@MainActivity,accent,uiFont())
+                val viewer=OsrAttachmentPreview(this@MainActivity,accent,uiFont(),::trackSessionDialog)
                 activeAttachmentPreview=viewer
                 val originalSelection=mergeOriginals[name]
                 val mergeAction:(()->Unit)?=if(uris.size<2)null else {
@@ -1960,7 +2162,7 @@ class MainActivity: Activity() {
                         AlertDialog.Builder(this@MainActivity).setTitle("Merge ${uris.size} files").setMessage(message)
                             .setNegativeButton("Cancel",null)
                             .setNeutralButton("Horizontal"){_,_->merge(AttachmentLayout.Direction.HORIZONTAL)}
-                            .setPositiveButton("Vertical"){_,_->merge(AttachmentLayout.Direction.VERTICAL)}.show()
+                            .setPositiveButton("Vertical"){_,_->merge(AttachmentLayout.Direction.VERTICAL)}.show().also{trackSessionDialog(it)}
                     }
                 }
                 val undoAction:(()->Unit)?=originalSelection?.let{originals->
@@ -1978,7 +2180,7 @@ class MainActivity: Activity() {
                                 files[name]=remaining;updateSelected(remaining)
                                 if(remaining.isNotEmpty())openSelectedPreview()
                             }
-                        }.show()
+                        }.show().also{trackSessionDialog(it)}
                 }
                 if(uris.size==1){
                     viewer.show(planned(uris.single()),local=uris.single(),undoAction=undoAction,removeAction=removeAction)
@@ -2109,7 +2311,7 @@ class MainActivity: Activity() {
                     val d=android.app.DatePickerDialog(this,{_,y,m,day->setDate(field,String.format(Locale.US,"%04d-%02d-%02d",y,m+1,day))},cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH))
                     if(field in setOf("order_date","stock_out_as_date","cash_in_as_date"))d.datePicker.maxDate=System.currentTimeMillis()
                     if(field !in required)d.setButton(AlertDialog.BUTTON_NEUTRAL,"Clear"){_,_->setDate(field,"")}
-                    d.show()
+                    d.show();trackSessionDialog(d)
                 }
                 parent.addView(pick,LinearLayout.LayoutParams(-1,dp(46)))
                 readers[field]={if(parent.visibility==View.VISIBLE)dateValues[field].orEmpty()else ""};continue
@@ -2156,6 +2358,7 @@ class MainActivity: Activity() {
                     override fun afterTextChanged(e:Editable?){groupInput()}
                 });groupInput()
             }
+            trackInput(edit)
             readers[field]={if(field in moneyFields)IndianNumbers.raw(edit.text.toString())else edit.text.toString()}
             if(field in moneyFields){
                 val currency=row().apply{background=fieldBackground()}
@@ -2209,7 +2412,7 @@ class MainActivity: Activity() {
             executor.execute{
                 val result=runCatching{api.mutate(section,action,key,payload,attachments)}
                 runOnUiThread{
-                    if(!isDestroyed){
+                    if(!isDestroyed&&loggedIn&&dialog.isShowing){
                         busy(false)
                         result.fold(
                             onSuccess={message->dialog.dismiss();toast(if(deleting)"Deleted" else message);loadSection();refreshReminders(force=true)},
@@ -2244,7 +2447,7 @@ class MainActivity: Activity() {
                 .setMessage(if(section.key in listOf("bank_accounts","credit_cards","orders"))"This can also remove related payments, deposits or uploaded files. This cannot be undone in the app." else "This permanently deletes the selected record.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
                     mutate("delete",emptyMap(),emptyMap())
-                }.show()
+                }.show().also{trackSessionDialog(it)}
         }
         // The full-window transparent dialog receives IME/system bar insets;
         // only the rounded form card is resized, not the underlying Activity.
@@ -2263,12 +2466,13 @@ class MainActivity: Activity() {
         dialog.setContentView(overlay)
         viewport.prepareWindow()
         box.requestFocus() // Opening Add/Edit/Copy must not raise the keyboard.
-        dialog.show()
+        dialog.show();trackSessionDialog(dialog)
         viewport.attach()
     }
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(loggedIn&&vault.remaining()<=0)lockSession(true)
         if(requestCode==TABLE_PDF_REQUEST){handleTablePdf(if(resultCode==RESULT_OK)data?.data else null);return}
         if(requestCode==OsrAttachmentPreview.DOWNLOAD_REQUEST){activeAttachmentPreview?.onLegacyDownloadResult(if(resultCode==RESULT_OK)data?.data else null);return}
         if(requestCode==OsrUpdate.PERMISSION_REQUEST){
@@ -2303,5 +2507,5 @@ class MainActivity: Activity() {
             if(picked.isNotEmpty())callback(picked)
         }
     }
-    override fun onDestroy(){activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();pdfExecutor.shutdownNow();pendingTablePdf=null;pendingPdfOwner="";installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){idleHandler.removeCallbacks(idleCheck);vault.close();activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();pdfExecutor.shutdownNow();pendingTablePdf=null;pendingPdfOwner="";installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
