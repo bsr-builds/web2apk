@@ -45,7 +45,7 @@ private val sections=listOf(
     Section("bill_payments","Bill Payments","id","card_id payment_amount payment_date debit_by transaction_id app_name order_id","app_name","payment_date","payment_amount")
 )
 
-private class OsrApi(private val activity: Activity,private val vault:OsrSessionVault) {
+private class OsrApi(private val activity: Activity,private val vault:OsrSessionVault,private val expired:(OsrApi)->Unit) {
     private val root=BuildConfig.WEB_URL.trimEnd('/')
     private val origin=URI(root)
     private val cookies=CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER)
@@ -59,7 +59,7 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
     private fun enc(v:String)=URLEncoder.encode(v,"UTF-8")
     private fun endpoint(path:String)=URL(root+path)
     private fun open(path:String,method:String):HttpURLConnection {
-        if(verified&&path!="/api/native/v1/logout"&&vault.remaining()<=0)throw SessionExpired()
+        if(verified&&path!="/api/native/v1/logout"&&vault.remaining()<=0){forget();expired(this);throw SessionExpired()}
         val url=endpoint(path)
         val c=(url.openConnection() as HttpURLConnection).apply{
             requestMethod=method;instanceFollowRedirects=false;connectTimeout=20000;readTimeout=60000
@@ -86,7 +86,7 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
     private fun read(c:HttpURLConnection):JSONObject {
         try {
             val code=c.responseCode;cookie(c)
-            if(code==401 || code==403){forget();throw SessionExpired()}
+            if(code==401 || code==403){val hadSession=verified;forget();if(hadSession)expired(this);throw SessionExpired()}
             val stream=if(code in 200..299)c.inputStream else c.errorStream
             val raw=stream?.use { input ->
                 val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192)
@@ -479,11 +479,12 @@ class MainActivity: Activity() {
         OsrAttachmentMerge.prune(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor=navy;window.navigationBarColor=navy
-        vault=OsrSessionVault(this);api=OsrApi(this,vault);updater=OsrUpdate(this)
+        vault=OsrSessionVault(this);api=newApi();updater=OsrUpdate(this)
         appliedUpdateVersion=updater.appliedVersion();appliedUpdateVersion?.let{updateStatus="Update applied · v"+it}
         val saved=vault.restore()
         if(saved!=null)restoreSession(saved)else showLogin()
     }
+    private fun newApi()=OsrApi(this,vault){source->runOnUiThread{if(!isDestroyed&&loggedIn&&api===source)lockSession(true)}}
     private fun restoreSession(saved:OsrSessionVault.Session){
         if(restoring)return
         restoring=true;awaitingRetry=false;setRoot()
@@ -583,8 +584,8 @@ class MainActivity: Activity() {
         hideFormBlocker();activeAttachmentPreview?.close();activeAttachmentPreview=null
         pendingFilePreview=null;settingsAlertRefresh=null;notificationSwitch=null
         reminderData=JSONObject();reminderFetchedAt=0L;reminderLoading=false;reminderError="";cachedReadOnly=false;cachedScope="";cachedSaved=0L
-        userEmail="";OsrNotifications.logout(this)
-        api=OsrApi(this,vault)
+        userEmail="";if(logout)OsrNotifications.logout(this)
+        api=newApi()
         if(logout)executor.execute{runCatching{old.logout()}}
         else old.clear()
         showLogin()
@@ -1236,11 +1237,11 @@ class MainActivity: Activity() {
         trackInput(search)
         search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){page=0;display()};override fun afterTextChanged(e:Editable?){} })
         sizes.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){pageSize=listOf(10,25,50)[pos];page=0;display()}}
-        ready=true;refreshReminders()
+        ready=true
         if(cachedReadOnly&&cachedScope==periodKey()&&dashboard.optJSONObject("tables")?.optJSONArray(active.key)!=null){
             rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=false
             renderDashboard();display();loadSection()
-        }else if(!cachedReadOnly&&cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display();persistDashboardCache(periodKey(),active.key,dashboard)}else loadSection()
+        }else if(!cachedReadOnly&&cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display();persistDashboardCache(periodKey(),active.key,dashboard);refreshReminders()}else loadSection()
     }
     private fun refreshReminders(force:Boolean=false){
         if(!loggedIn||isDestroyed||reminderLoading)return
@@ -1382,7 +1383,7 @@ class MainActivity: Activity() {
     }
     private fun finishPullRefresh(){pullRefreshing=false;pullStatus?.visibility=View.GONE}
     private fun fail(e:Exception){
-        if(e is SessionExpired){lockSession(true)}
+        if(e is SessionExpired){if(loggedIn)lockSession(true)}
         else toast(e.message?:"Request failed.")
     }
     private fun loadSection(){

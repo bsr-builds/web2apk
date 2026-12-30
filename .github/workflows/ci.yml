@@ -191,7 +191,7 @@ jobs:
           exit "$status"
 
       - name: Verify form selectors, copies, keyboard geometry and cash pending filter
-        run: gradle :app:testDebugUnitTest --tests 'com.example.websitetopk.OsrBillCardChoicesTest' --tests 'com.example.websitetopk.OsrPaymentChoicesTest' --tests 'com.example.websitetopk.OsrCopyDraftTest' --tests 'com.example.websitetopk.OsrFormGeometryTest' --tests 'com.example.websitetopk.OsrCashPendingFilterTest' --tests 'com.example.websitetopk.OsrIdlePolicyTest' --no-daemon --max-workers=2 --stacktrace
+        run: gradle :app:testDebugUnitTest --tests 'com.example.websitetopk.OsrBillCardChoicesTest' --tests 'com.example.websitetopk.OsrPaymentChoicesTest' --tests 'com.example.websitetopk.OsrCopyDraftTest' --tests 'com.example.websitetopk.OsrFormGeometryTest' --tests 'com.example.websitetopk.OsrCashPendingFilterTest' --tests 'com.example.websitetopk.OsrIdlePolicyTest' --tests 'com.example.websitetopk.OsrCashPendingCardInteractionTest' --no-daemon --max-workers=2 --stacktrace
 
       - name: Build debug APK
         run: |
