@@ -937,18 +937,18 @@ class MainActivity: Activity() {
     private fun closeDrawer(){drawer?.let{(it.parent as? ViewGroup)?.removeView(it)};drawer=null}
     override fun onBackPressed(){if(drawer!=null)closeDrawer() else super.onBackPressed()}
     private fun switchSection(s:Section){active=s;page=0;analyticsPage=0;statusFilter="";sortKey=s.date;sortDesc=true;showHome()}
-    private fun spinnerAdapter(values:List<String>):ArrayAdapter<String> =
+    private fun spinnerAdapter(values:List<String>,multiline:Boolean=false):ArrayAdapter<String> =
         object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_spinner_item,values){
             init{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
             override fun getView(position:Int,convertView:View?,parent:ViewGroup):View=super.getView(position,convertView,parent).apply{
-                (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(12f);setTextColor(ink);includeFontPadding=false}
+                (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(12f);setTextColor(ink);includeFontPadding=false;if(multiline){setSingleLine(false);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}}
             }
             override fun getDropDownView(position:Int,convertView:View?,parent:ViewGroup):View=super.getDropDownView(position,convertView,parent).apply{
-                (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(13f);setTextColor(ink)}
+                (this as? TextView)?.apply{typeface=uiFont();textSize=controlSize(13f);setTextColor(ink);if(multiline){setSingleLine(false);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}}
             }
         }
-    private fun spinner(values:List<String>,selected:Int):Spinner=Spinner(this).apply{
-        adapter=spinnerAdapter(values)
+    private fun spinner(values:List<String>,selected:Int,multiline:Boolean=false):Spinner=Spinner(this).apply{
+        adapter=spinnerAdapter(values,multiline)
         background=fieldBackground();setPopupBackgroundDrawable(rounded(surface,8));setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
@@ -2027,11 +2027,19 @@ class MainActivity: Activity() {
                 sw.setOnCheckedChangeListener{_,checked->if(field=="is_delivered"){sw.text=if(checked)"Delivered" else "Pending";sw.setTextColor(if(checked)green else amber)}}
                 parent.addView(sw,LinearLayout.LayoutParams(-1,dp(48)));readers[field]={if(sw.isChecked)"1" else if(field=="highlight_match")"" else "0"};continue
             }
-            if(field in setOf("bank_id","card_id","debit_by")){
-                val options=if(field=="card_id")cards else banks
-                val ids=listOf("")+options.map{value(it,"id")}
-                val names=listOf(if(field=="card_id")"Select Credit Card" else "Select Bank Account")+options.map{
-                    value(it,if(field=="card_id")"bank_name" else "bank_account_name")+" · "+value(it,"holder_name")
+            if(field=="card_id"){
+                // Shared add/edit bill payment selector: labels are presentation only; the original ID is submitted.
+                val choices=OsrBillCardChoices.build(cards.map{card->
+                    OsrBillCardChoices.Card(value(card,"id"),value(card,"bank_name"),value(card,"holder_name"),value(card,"card_type"),value(card,"card_number"))
+                },v)
+                val spin=spinner(choices.items.map{it.label},choices.selectedIndex,multiline=true)
+                parent.addView(spin,LinearLayout.LayoutParams(-1,dp((64*appearance.scale.coerceAtLeast(1f)).roundToInt())))
+                readers[field]={choices.idAt(spin.selectedItemPosition)};continue
+            }
+            if(field in setOf("bank_id","debit_by")){
+                val ids=listOf("")+banks.map{value(it,"id")}
+                val names=listOf("Select Bank Account")+banks.map{
+                    value(it,"bank_account_name")+" · "+value(it,"holder_name")
                 }
                 val unknown=v.isNotBlank()&&v !in ids
                 val choiceIds=if(unknown)ids+v else ids
