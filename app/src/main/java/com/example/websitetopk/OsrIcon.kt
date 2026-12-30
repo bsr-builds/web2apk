@@ -53,6 +53,7 @@ class OsrIcon(private val name:String, color:Int, private val sizePx:Int):Drawab
             "logout"->{path(12f,4f,5f,4f,5f,20f,12f,20f);line(10f,12f,21f,12f);path(17f,8f,21f,12f,17f,16f)}
             "refresh"->{canvas.drawArc(4f,4f,20f,20f,30f,295f,false,pen);path(20f,3f,20f,9f,14f,9f)}
             "plus"->{line(12f,5f,12f,19f);line(5f,12f,19f,12f)}
+            "copy"->{path(15f,3f,5f,3f,5f,17f);rect(9f,7f,21f,21f,2f)}
             "edit"->{path(4f,20f,5f,14f,16f,3f,21f,8f,10f,19f,4f,20f);line(14f,5f,19f,10f)}
             else->canvas.drawCircle(12f,12f,7f,pen)
         }

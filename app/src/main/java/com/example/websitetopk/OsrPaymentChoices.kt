@@ -26,6 +26,8 @@ internal object OsrPaymentChoices {
         "•••• "+m.value.filter{it.isDigit()}.takeLast(4)
     }.take(160)
     fun unsafeCustom(value:String)=longNumber.containsMatchIn(normalized(value))
+    // Copy creates a new gift card: preserve safe legacy values verbatim, but do not duplicate a raw account/PAN.
+    fun copyGiftPayment(value:String)=if(unsafeCustom(value))safeText(value) else value
     private fun suffix(value:String)=value.trim().takeIf{it.matches(Regex("[0-9]{4}"))}
     private fun bankName(value:String)=safeText(value).ifBlank{"Bank"}
     private fun cardName(value:String)=safeText(value).ifBlank{"Card"}
@@ -45,11 +47,11 @@ internal object OsrPaymentChoices {
         return Banks(items,items.indexOfFirst{it.id==existingId}.coerceAtLeast(0))
     }
 
-    fun gifts(accounts:List<Account>,cards:List<Card>,savedValue:String):Gifts {
+    fun gifts(accounts:List<Account>,cards:List<Card>,savedValue:String,copying:Boolean=false):Gifts {
         val items=mutableListOf(GiftItem(GiftKind.BLANK,"Select Bank Account / Card"))
         // Never infer a stored free-text payment from name or suffix, even when a
         // single choice happens to look identical. The saved value stays exact.
-        if(savedValue.isNotBlank())items.add(GiftItem(GiftKind.SAVED,"Keep saved payment\n"+safeText(savedValue),savedValue))
+        if(savedValue.isNotBlank())items.add(GiftItem(GiftKind.SAVED,(if(copying)"Copied payment\n" else "Keep saved payment\n")+safeText(savedValue),savedValue))
         val known=mutableListOf<GiftItem>()
         for(account in accounts){
             val last4=suffix(account.lastFour)?:continue

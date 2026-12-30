@@ -190,8 +190,8 @@ jobs:
           grep -RniE 'Execution failed for task|A failure occurred while executing|Could not compile|Compilation error|Resource compilation failed|Android resource linking failed|error:|e: |Caused by:|FAILURE:' build-logs/05a-resource-preflight.log build-logs/05b-kotlin-preflight.log 2>/dev/null | tail -n 250 || true
           exit "$status"
 
-      - name: Verify masked payment form selectors
-        run: gradle :app:testDebugUnitTest --tests 'com.example.websitetopk.OsrBillCardChoicesTest' --tests 'com.example.websitetopk.OsrPaymentChoicesTest' --no-daemon --max-workers=2 --stacktrace
+      - name: Verify masked payment selectors and copied Add forms
+        run: gradle :app:testDebugUnitTest --tests 'com.example.websitetopk.OsrBillCardChoicesTest' --tests 'com.example.websitetopk.OsrPaymentChoicesTest' --tests 'com.example.websitetopk.OsrCopyDraftTest' --no-daemon --max-workers=2 --stacktrace
 
       - name: Build debug APK
         run: |
