@@ -1815,15 +1815,18 @@ class MainActivity: Activity() {
         executor.execute{
             try{
                 val detail=if(key==null)JSONObject() else api.detail(section,key)
-                val banks=if(section.key in setOf("cash_deposits","bill_payments"))api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
-                val cards=if(section.key=="bill_payments")api.list(sections.first{it.key=="credit_cards"}) else emptyList()
-                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards)}}
+                val banks=if(section.key in setOf("cash_deposits","bill_payments","gift_cards"))api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
+                val cards=if(section.key in setOf("bill_payments","gift_cards"))api.list(sections.first{it.key=="credit_cards"}) else emptyList()
+                val debitCards=if(section.key=="gift_cards")api.list(sections.first{it.key=="debit_cards"}) else emptyList()
+                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards,debitCards)}}
             }catch(e:Exception){runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}}}
         }
     }
-    private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>){
+    private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>,debitCards:List<JSONObject>){
         val box=column().apply{setPadding(dp(16),dp(10),dp(16),dp(18));isFocusableInTouchMode=true}
         val readers=linkedMapOf<String,()->String>()
+        var giftPaymentValid:()->Boolean={true}
+        val accountChoices=banks.map{OsrPaymentChoices.Account(value(it,"id"),value(it,"bank_account_name"),value(it,"holder_name"),value(it,"account_last4"))}
         val edits=linkedMapOf<String,EditText>()
         val fieldBoxes=linkedMapOf<String,LinearLayout>()
         val dateValues=mutableMapOf<String,String>()
@@ -2037,15 +2040,36 @@ class MainActivity: Activity() {
                 readers[field]={choices.idAt(spin.selectedItemPosition)};continue
             }
             if(field in setOf("bank_id","debit_by")){
-                val ids=listOf("")+banks.map{value(it,"id")}
-                val names=listOf("Select Bank Account")+banks.map{
-                    value(it,"bank_account_name")+" · "+value(it,"holder_name")
+                val choices=OsrPaymentChoices.banks(accountChoices,v)
+                val spin=spinner(choices.items.map{it.label},choices.selectedIndex,multiline=true)
+                parent.addView(spin,LinearLayout.LayoutParams(-1,dp((64*appearance.scale.coerceAtLeast(1f)).roundToInt())))
+                readers[field]={choices.idAt(spin.selectedItemPosition)};continue
+            }
+            if(field=="gc_payment_mode"){
+                val cardChoices=cards.map{OsrPaymentChoices.Card(value(it,"bank_name"),value(it,"holder_name"),value(it,"card_type"),value(it,"card_number"),"Credit Card")}+
+                    debitCards.map{OsrPaymentChoices.Card(value(it,"bank_name"),value(it,"holder_name"),value(it,"card_type"),value(it,"card_number"),"Debit Card")}
+                val choices=OsrPaymentChoices.gifts(accountChoices,cardChoices,v)
+                val spin=spinner(choices.items.map{it.label},choices.selectedIndex,multiline=true)
+                parent.addView(spin,LinearLayout.LayoutParams(-1,dp((64*appearance.scale.coerceAtLeast(1f)).roundToInt())))
+                val custom=EditText(this).apply{
+                    setSingleLine(true);inputType=InputType.TYPE_CLASS_TEXT;textSize=controlSize(14f);typeface=uiFont()
+                    setTextColor(ink);setHintTextColor(muted);hint="e.g. UPI or Bank 1234";background=fieldBackground()
+                    setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
+                    filters=arrayOf(android.text.InputFilter.LengthFilter(160),android.text.InputFilter{source,start,end,dest,dstart,dend->
+                        val proposed=dest.subSequence(0,dstart).toString()+source.subSequence(start,end)+dest.subSequence(dend,dest.length)
+                        if(OsrPaymentChoices.unsafeCustom(proposed)){error="Enter only the last four digits.";""}else null
+                    })
+                    visibility=View.GONE
                 }
-                val unknown=v.isNotBlank()&&v !in ids
-                val choiceIds=if(unknown)ids+v else ids
-                val labels=if(unknown)names+"Existing selection" else names
-                val spin=spinner(labels,choiceIds.indexOf(v).coerceAtLeast(0));parent.addView(spin,LinearLayout.LayoutParams(-1,dp(46)))
-                readers[field]={choiceIds.getOrNull(spin.selectedItemPosition).orEmpty()};continue
+                parent.addView(custom,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+                spin.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                    override fun onItemSelected(adapter:AdapterView<*>?,view:View?,position:Int,id:Long){
+                        custom.visibility=if(choices.isCustom(position))View.VISIBLE else View.GONE
+                    }
+                    override fun onNothingSelected(adapter:AdapterView<*>?){custom.visibility=View.GONE}
+                }
+                giftPaymentValid={choices.payload(spin.selectedItemPosition,custom.text.toString())!=null}
+                readers[field]={choices.payload(spin.selectedItemPosition,custom.text.toString()).orEmpty()};continue
             }
             if(field in setOf("status","card_status","card_type")){
                 val opts=when(field){"card_type"->if(section.key=="credit_cards")listOf("Cashback Card","Add On","Reward Points")else listOf("Debit Card","Prepaid Card");else->listOf("Active","Closed")}
@@ -2177,6 +2201,7 @@ class MainActivity: Activity() {
         }
         save.setOnClickListener{
             if(submitting||merging)return@setOnClickListener
+            if(!giftPaymentValid()){toast("Enter only the last four digits in the payment method.");return@setOnClickListener}
             val values=readers.mapValues{it.value().trim()}
             val invalidAmount=moneyFields.firstOrNull{!values[it].isNullOrBlank()&&values[it]?.toDoubleOrNull()?.isFinite()!=true}
             if(invalidAmount!=null){toast("Enter a valid "+title(invalidAmount)+".");return@setOnClickListener}
