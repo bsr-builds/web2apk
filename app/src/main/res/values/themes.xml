@@ -17,4 +17,21 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowBackground">#0E1723</item>
     </style>
+    <!-- The rounded form card is centered in this transparent, inset-aware window. -->
+    <style name="Theme.WebsiteToAPK.Form" parent="@style/Theme.WebsiteToAPK">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.5</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+    <style name="Theme.WebsiteToAPK.Dark.Form" parent="@style/Theme.WebsiteToAPK.Dark">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.5</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
 </resources>

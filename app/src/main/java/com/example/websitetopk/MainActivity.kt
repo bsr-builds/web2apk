@@ -1853,7 +1853,8 @@ class MainActivity: Activity() {
         val dateViews=mutableMapOf<String,Button>()
         val files=mutableMapOf<String,List<Uri>>()
         val mergeOriginals=mutableMapOf<String,List<Uri>>()
-        val dialog=android.app.Dialog(this)
+        val dialog=android.app.Dialog(this,if(appearance.dark)R.style.Theme_WebsiteToAPK_Dark_Form else R.style.Theme_WebsiteToAPK_Form)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         var submitting=false
         var merging=false
         val order=section.key=="orders"
@@ -2072,7 +2073,7 @@ class MainActivity: Activity() {
                 val spin=spinner(choices.items.map{it.label},choices.selectedIndex,multiline=true)
                 parent.addView(spin,LinearLayout.LayoutParams(-1,dp((64*appearance.scale.coerceAtLeast(1f)).roundToInt())))
                 val custom=EditText(this).apply{
-                    setSingleLine(true);inputType=InputType.TYPE_CLASS_TEXT;textSize=controlSize(14f);typeface=uiFont()
+                    setSingleLine(true);inputType=InputType.TYPE_CLASS_TEXT;imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;textSize=controlSize(14f);typeface=uiFont()
                     setTextColor(ink);setHintTextColor(muted);hint="e.g. UPI or Bank 1234";background=fieldBackground()
                     setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
                     filters=arrayOf(android.text.InputFilter.LengthFilter(160),android.text.InputFilter{source,start,end,dest,dstart,dend->
@@ -2122,6 +2123,7 @@ class MainActivity: Activity() {
                     field=="memo"->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     else->InputType.TYPE_CLASS_TEXT
                 }
+                imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 textSize=controlSize(14f);typeface=uiFont();setTextColor(ink);setHintTextColor(muted);hint=placeholder(field)
                 background=if(field in moneyFields)rounded(Color.TRANSPARENT,0) else fieldBackground()
                 setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
@@ -2184,7 +2186,8 @@ class MainActivity: Activity() {
         hd.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(hd)
         val scroll=ScrollView(this).apply{isFillViewport=false;addView(box)}
         shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        shell.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
+        val footerDivider=View(this).apply{setBackgroundColor(border)}
+        shell.addView(footerDivider,LinearLayout.LayoutParams(-1,dp(1)))
         val footer=row().apply{setPadding(dp(12),dp(9),dp(12),dp(9))}
         val cancel=button("Cancel",false).apply{background=fieldBackground();setTextColor(muted);setOnClickListener{dialog.dismiss()}}
         val save=button(if(key==null)"Add "+objectName else "Save changes").apply{background=rounded(0xff187d89.toInt(),8);withIcon("save",white,16)}
@@ -2243,12 +2246,25 @@ class MainActivity: Activity() {
                     mutate("delete",emptyMap(),emptyMap())
                 }.show()
         }
+        // The full-window transparent dialog receives IME/system bar insets;
+        // only the rounded form card is resized, not the underlying Activity.
+        val overlay=FrameLayout(this).apply{
+            isClickable=true;setOnClickListener{if(!submitting&&!merging)dialog.dismiss()}
+        }
+        shell.isClickable=true // Taps inside the card never trigger outside cancellation.
+        shell.alpha=0f // Avoid a first-frame flash until safe bounds are measured.
+        overlay.addView(shell,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
+        val viewport=OsrFormViewport(this,dialog,overlay,shell,scroll,box,hd,footerDivider,footer)
         dialog.setOnDismissListener{
+            viewport.close()
             pendingFilePreview=null
             files.values.flatten().filter{it.scheme=="file"}.forEach{OsrAttachmentMerge.delete(this@MainActivity,it)}
         }
-        dialog.setContentView(shell);dialog.show();box.requestFocus()
-        dialog.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);setLayout(minOf(resources.displayMetrics.widthPixels-dp(24),dp(620)),minOf((resources.displayMetrics.heightPixels*0.90).toInt(),dp(850)))}
+        dialog.setContentView(overlay)
+        viewport.prepareWindow()
+        box.requestFocus() // Opening Add/Edit/Copy must not raise the keyboard.
+        dialog.show()
+        viewport.attach()
     }
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
