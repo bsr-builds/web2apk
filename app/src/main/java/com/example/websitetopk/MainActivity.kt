@@ -1784,7 +1784,8 @@ class MainActivity: Activity() {
         summary.text=IndianNumbers.units(filtered.size.toString())
         val heading=row().apply{setBackgroundColor(tableHeader)}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))}
-        val actionWidth=94
+        val copyActions=active.key in setOf("orders","gift_cards")
+        val actionWidth=if(copyActions)112 else 94
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(actionWidth),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
             val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
@@ -1799,8 +1800,14 @@ class MainActivity: Activity() {
             }
             val actions=row().apply{gravity=Gravity.CENTER;setPadding(dp(3),0,dp(3),0)}
             val section=active;val key=value(obj,section.id)
-            actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank();setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
-            tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(48)))
+            if(copyActions){
+                val objectName=if(section.key=="orders")"Order" else "Gift Card"
+                actions.addView(recordActionIcon("copy","Copy $objectName to Add form",key.isNotBlank()){openForm(null,copyFrom=key)},LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(4)})
+                actions.addView(recordActionIcon("edit","Edit $objectName",key.isNotBlank()){openForm(key)},LinearLayout.LayoutParams(dp(48),dp(48)))
+            }else{
+                actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank();setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
+            }
+            tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(if(copyActions)54 else 48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())table.addView(txt(if(loading)"Loading records…" else if(loadError)"Unable to load records. Tap Refresh." else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
@@ -1808,21 +1815,34 @@ class MainActivity: Activity() {
         pages.text=if(loading)"Loading…" else if(loadError)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
         prev.isEnabled=page>0&&!loading;next.isEnabled=last<filtered.size&&!loading
     }
-    private fun openForm(key:String?){
-        if(!loggedIn)return
+    private fun recordActionIcon(name:String,description:String,enabled:Boolean,action:()->Unit)=ImageButton(this).apply{
+        setImageDrawable(icon(name,gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
+        background=rounded(goldBg,6);contentDescription=description;isEnabled=enabled;isFocusable=true
+        if(android.os.Build.VERSION.SDK_INT>=26)tooltipText=description
+        setOnClickListener{action()}
+    }
+    private fun openForm(key:String?,copyFrom:String?=null){
+        if(!loggedIn||!add.isEnabled)return
         val section=active;val gen=requestGeneration
+        val copying=copyFrom!=null
+        if(copying&&(key!=null||section.key !in setOf("orders","gift_cards")||copyFrom.isNullOrBlank()))return
+        val today=dateToday()
         progress.visibility=View.VISIBLE;add.isEnabled=false
         executor.execute{
             try{
-                val detail=if(key==null)JSONObject() else api.detail(section,key)
+                val detail=if(copyFrom!=null){
+                    val source=api.detail(section,copyFrom)
+                    val draft=OsrCopyDraft.build(section.key,today){value(source,it)}
+                    JSONObject().apply{draft.forEach{(field,v)->put(field,v)}}
+                }else if(key==null)JSONObject() else api.detail(section,key)
                 val banks=if(section.key in setOf("cash_deposits","bill_payments","gift_cards"))api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
                 val cards=if(section.key in setOf("bill_payments","gift_cards"))api.list(sections.first{it.key=="credit_cards"}) else emptyList()
                 val debitCards=if(section.key=="gift_cards")api.list(sections.first{it.key=="debit_cards"}) else emptyList()
-                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards,debitCards)}}
-            }catch(e:Exception){runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}}}
+                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration&&active.key==section.key){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards,debitCards,copying)}}
+            }catch(e:Exception){runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration&&active.key==section.key){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}}}
         }
     }
-    private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>,debitCards:List<JSONObject>){
+    private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>,debitCards:List<JSONObject>,copying:Boolean=false){
         val box=column().apply{setPadding(dp(16),dp(10),dp(16),dp(18));isFocusableInTouchMode=true}
         val readers=linkedMapOf<String,()->String>()
         var giftPaymentValid:()->Boolean={true}
@@ -2048,7 +2068,7 @@ class MainActivity: Activity() {
             if(field=="gc_payment_mode"){
                 val cardChoices=cards.map{OsrPaymentChoices.Card(value(it,"bank_name"),value(it,"holder_name"),value(it,"card_type"),value(it,"card_number"),"Credit Card")}+
                     debitCards.map{OsrPaymentChoices.Card(value(it,"bank_name"),value(it,"holder_name"),value(it,"card_type"),value(it,"card_number"),"Debit Card")}
-                val choices=OsrPaymentChoices.gifts(accountChoices,cardChoices,v)
+                val choices=OsrPaymentChoices.gifts(accountChoices,cardChoices,v,copying)
                 val spin=spinner(choices.items.map{it.label},choices.selectedIndex,multiline=true)
                 parent.addView(spin,LinearLayout.LayoutParams(-1,dp((64*appearance.scale.coerceAtLeast(1f)).roundToInt())))
                 val custom=EditText(this).apply{
@@ -2078,7 +2098,7 @@ class MainActivity: Activity() {
                 readers[field]={choices.getOrNull(spin.selectedItemPosition).orEmpty()};continue
             }
             if(field in dateFields){
-                val initial=readDate(field).ifBlank{if(key==null&&field in setOf("order_delivered","deposit_date","payment_date"))dateToday() else ""}
+                val initial=readDate(field).ifBlank{if(key==null&&!copying&&field in setOf("order_delivered","deposit_date","payment_date"))dateToday() else ""}
                 val pick=button(displayDate(initial),false).apply{typeface=uiFont();gravity=Gravity.START or Gravity.CENTER_VERTICAL;setTextColor(if(initial.isBlank())muted else ink);background=fieldBackground();withIcon("calendar",gold,17)}
                 dateViews[field]=pick;dateValues[field]=initial
                 pick.setOnClickListener{
@@ -2107,7 +2127,7 @@ class MainActivity: Activity() {
                 setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
                 if(field=="card_number")filters=arrayOf(android.text.InputFilter.LengthFilter(4))
                 if(field=="memo"){minLines=3;gravity=Gravity.TOP or Gravity.START}
-                setText(if(v.isNotBlank()&&v!="-")v else if(key==null&&order&&field in moneyFields)"0" else if(key==null&&order&&field=="to_supply")"-" else "")
+                setText(if(v.isNotBlank()&&v!="-")v else if(key==null&&order&&field in moneyFields)"0" else if(key==null&&order&&field=="to_supply"&&!copying)"-" else "")
             }
             edits[field]=edit
             if(field in moneyFields){
