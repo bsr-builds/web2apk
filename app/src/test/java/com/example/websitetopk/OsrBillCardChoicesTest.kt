@@ -18,6 +18,10 @@ class OsrBillCardChoicesTest {
         assertEquals("101",choices.idAt(1))
         assertEquals("202",choices.idAt(2))
         assertEquals("",choices.idAt(-1))
+        assertEquals("",choices.idAt(choices.items.size))
+        val empty=OsrBillCardChoices.build(emptyList(),"")
+        assertEquals(1,empty.items.size)
+        assertEquals("",empty.idAt(empty.selectedIndex))
     }
 
     @Test fun editPreselectsSavedIdNotBankNameOrCardDigits(){
