@@ -1252,7 +1252,7 @@ class MainActivity: Activity() {
     }
     private fun delivered(o:JSONObject)=value(o,"is_delivered") in setOf("1","1.0","true","True")
     private fun inStock(o:JSONObject)=delivered(o)&&o.optDouble("sell",0.0)==0.0&&o.optDouble("cash_received",0.0)==0.0
-    private fun pendingCash(o:JSONObject):Double=if(delivered(o)&&value(o,"to_supply").trim().let{it.isNotEmpty()&&!it.equals("nil",true)})maxOf(0.0,o.optDouble("sell",0.0)-o.optDouble("cash_received",0.0)) else 0.0
+    private fun cashPendingFilter(o:JSONObject)=OsrCashPendingFilter.matches(o.opt("cash_pending_filter") as? Boolean,o.opt("is_delivered"),value(o,"to_supply"),o.optDouble("sell",0.0),o.optDouble("cash_received",0.0))
     private fun renderDashboard(){
         grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews()
         if(!fullDashboard){
@@ -1770,7 +1770,7 @@ class MainActivity: Activity() {
         val q=search.text.toString().lowercase(Locale.ROOT)
         val cols=columns().filter{monthly||it.k!="statement"};val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
         var filtered=base.filter{extra.matches(active.key){key->value(it,key)}&&(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q)||displayedDateFields.any{key->displayDateText(value(it,key)).lowercase(Locale.ROOT).contains(q)})&&when(statusFilter){
-            "pending"->!delivered(it);"stock"->inStock(it);"cash"->pendingCash(it)>0
+            "pending"->!delivered(it);"stock"->inStock(it);"cash"->cashPendingFilter(it)
             "available"->it.optDouble("remaining_balance",0.0)>0&& !value(it,"redeem_status").equals("Redeemed",true)
             "redeemed"->value(it,"redeem_status").equals("Redeemed",true)||it.optDouble("remaining_balance",0.0)<=0
             "active_main"->value(it,"status").ifBlank{"Active"}.equals("Active",true)&&value(it,"card_type").lowercase(Locale.ROOT).replace("-"," ")!="add on"
