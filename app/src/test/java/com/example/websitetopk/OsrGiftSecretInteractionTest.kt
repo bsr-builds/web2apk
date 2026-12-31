@@ -52,12 +52,12 @@ class OsrGiftSecretInteractionTest {
         return vault
     }
     private val voucher="VOUCHER-SYNTHETIC-0123"
-    private val pin="PIN-SYNTHETIC-0042"
+    private val pin="98765432"
     private fun detail()=JSONObject().put("id","fixture-card").put("brand","Synthetic").put("voucher_number",voucher)
         .put("voucher_pin",pin).put("balance",100).put("remaining_balance",50)
-    private fun showGiftTable(a:MainActivity){
+    private fun showGiftTable(a:MainActivity,pinSuffix:String="5432"){
         val masked=JSONObject().put("id","fixture-card").put("brand","Synthetic")
-            .put("voucher_number","•••• 0123").put("voucher_last4","0123").put("voucher_pin","Tap Edit to view").put("balance",100).put("remaining_balance",50)
+            .put("voucher_number","•••• 0123").put("voucher_last4","0123").put("voucher_pin","Tap Edit to view").put("voucher_pin_last4",pinSuffix).put("balance",100).put("remaining_balance",50)
         val data=JSONObject().put("ok",true).put("metrics",JSONArray()).put("tables",JSONObject().put("gift_cards",JSONArray().put(masked)))
         set(a,"fullDashboard",true);set(a,"cacheKey",call(a,"periodKey"));set(a,"dashboard",data)
         call(a,"showHome")
@@ -70,30 +70,48 @@ class OsrGiftSecretInteractionTest {
         try{
             showGiftTable(a);drain(a);val root=get(a,"root") as View
             assertNull(byText(root,voucher));assertNull(byText(root,pin))
-            assertNull(byText(root,"•••• 0123"));assertNull(byText(root,"••••"))
+            assertNotNull(byText(root,"•••• 0123"));assertNotNull(byText(root,"•••• 5432"))
             val voucherEye=byDesc(root,"View voucher number")!!
             assertTrue(voucherEye.isEnabled);assertTrue(voucherEye.parent is ViewGroup)
             val closed=(voucherEye.parent as ViewGroup).getChildAt(0) as TextView
-            assertEquals(View.GONE,closed.visibility);assertEquals("",closed.text.toString())
+            assertEquals(View.VISIBLE,closed.visibility);assertEquals("•••• 0123",closed.text.toString())
             assertTrue(voucherEye.performClick());drain(a)
             val exposed=byText(root,voucher) as TextView
             assertEquals(View.VISIBLE,exposed.visibility);assertFalse(exposed.isTextSelectable);assertNull(byText(root,pin))
             assertTrue((a.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
             assertTrue(byDesc(root,"Hide voucher number")!!.performClick())
-            assertEquals("",exposed.text.toString());assertEquals(View.GONE,exposed.visibility)
+            assertEquals("•••• 0123",exposed.text.toString());assertEquals(View.VISIBLE,exposed.visibility)
             assertTrue(byDesc(root,"View voucher PIN")!!.performClick());drain(a)
             val exposedPin=byText(root,pin) as TextView
             assertNull(byText(root,voucher));assertEquals(2,calls)
             controller.pause();shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("",exposedPin.text.toString());assertEquals(View.GONE,exposedPin.visibility);assertNull(get(a,"giftRevealTarget"))
+            assertEquals("•••• 5432",exposedPin.text.toString());assertEquals(View.VISIBLE,exposedPin.visibility);assertNull(get(a,"giftRevealTarget"))
             controller.resume();drain(a)
             assertTrue(byDesc(root,"View voucher number")!!.performClick());drain(a)
             val beforeRefresh=byText(root,voucher) as TextView
-            call(a,"display");assertEquals("",beforeRefresh.text.toString());assertEquals(View.GONE,beforeRefresh.visibility)
-            assertNull(byText(root,voucher));assertNull(byText(root,"•••• 0123"))
+            call(a,"display");assertEquals("•••• 0123",beforeRefresh.text.toString());assertEquals(View.VISIBLE,beforeRefresh.visibility)
+            assertNull(byText(root,voucher));assertNotNull(byText(root,"•••• 0123"))
             set(a,"cachedReadOnly",true);call(a,"display")
             assertFalse(byDesc(root,"View voucher number")!!.isEnabled);assertFalse(byDesc(root,"View voucher PIN")!!.isEnabled)
             assertEquals(3,calls)
+        }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
+    }
+    @Test fun shortPinIsEyeOnlyAndNotCached(){
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup();val a=controller.get()
+        val vault=authorized(a)
+        try{
+            showGiftTable(a,"");drain(a);val root=get(a,"root") as View
+            val eye=byDesc(root,"View voucher PIN")!!
+            val closed=(eye.parent as ViewGroup).getChildAt(0) as TextView
+            assertEquals(View.GONE,closed.visibility);assertEquals("",closed.text.toString())
+            set(a,"giftDetailRequest",{id:String->assertEquals("fixture-card",id);detail().put("voucher_pin","1234")})
+            assertTrue(eye.performClick());drain(a)
+            assertEquals("1234",closed.text.toString())
+            byDesc(root,"Hide voucher PIN")!!.performClick()
+            assertEquals("",closed.text.toString());assertEquals(View.GONE,closed.visibility)
+            val input=JSONArray().put(detail().put("voucher_last4","0123").put("voucher_pin_last4","5432"))
+            val safe=OsrCachedDashboard.sanitized("gift_cards",JSONArray(),input)!!.getJSONObject("tables").getJSONArray("gift_cards").getJSONObject(0)
+            for(field in listOf("voucher_number","voucher_pin","voucher_last4","voucher_pin_last4"))assertFalse(safe.has(field))
         }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
     }
     private fun openForm(a:MainActivity,key:String?,record:JSONObject,copy:Boolean):Dialog{
