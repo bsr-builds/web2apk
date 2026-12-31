@@ -78,6 +78,9 @@ class OsrGiftSecretInteractionTest {
             val layout=closed.layoutParams as android.widget.LinearLayout.LayoutParams
             assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,layout.width);assertEquals(0f,layout.weight,0f)
             assertEquals(Math.round(3*a.resources.displayMetrics.density),closed.paddingRight)
+            assertEquals(android.graphics.Color.TRANSPARENT,(voucherEye.background as android.graphics.drawable.ColorDrawable).color)
+            assertEquals(Math.round(26*a.resources.displayMetrics.density),voucherEye.paddingRight)
+            assertEquals(Math.round(48*a.resources.displayMetrics.density),voucherEye.layoutParams.width)
             assertTrue(voucherEye.performClick());drain(a)
             val exposed=byText(root,voucher) as TextView
             assertEquals(View.VISIBLE,exposed.visibility);assertFalse(exposed.isTextSelectable);assertNull(byText(root,pin))

@@ -2063,14 +2063,17 @@ class MainActivity: Activity() {
                         visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE
                         setTextIsSelectable(false);isLongClickable=false;isSaveEnabled=false;maxLines=3
                         // Wrap digits tightly next to the eye; cap long revealed values within the cell.
-                        maxWidth=dp(c.w-46-8);setPadding(0,0,dp(3),0)
+                        maxWidth=dp(c.w-48-8);setPadding(0,0,dp(3),0)
                     }
                     item.addView(secretText,LinearLayout.LayoutParams(-2,-1))
                     if(isRecord){
                         val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
-                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}
+                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}.apply{
+                            setBackgroundColor(Color.TRANSPARENT)
+                            setPadding(0,0,if(closedText.isEmpty())0 else dp(26),0)
+                        }
                         eye.setOnClickListener{revealGiftSecret(key,field,secretText,eye,closedText)}
-                        item.addView(eye,LinearLayout.LayoutParams(dp(46),dp(46)))
+                        item.addView(eye,LinearLayout.LayoutParams(dp(48),dp(48)))
                     }
                     tr.addView(item,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
                     continue
@@ -2120,7 +2123,7 @@ class MainActivity: Activity() {
             eye.contentDescription=(if(revealed)"Hide " else "View ")+label
             if(android.os.Build.VERSION.SDK_INT>=26)eye.tooltipText=eye.contentDescription
         }
-        giftRevealReset={cell.text=closedText;cell.visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE;setEye(false)}
+        giftRevealReset={cell.text=closedText;cell.visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE;eye.setPadding(0,0,if(closedText.isEmpty())0 else dp(26),0);setEye(false)}
         setEye(true)
         val uiGeneration=requestGeneration;val owner=userEmail;val source=api
         giftRevealPending=true
@@ -2142,7 +2145,7 @@ class MainActivity: Activity() {
                     else toast("Unable to view gift card details. Try again.")
                     return@runOnUiThread
                 }
-                cell.text=result.getOrNull().orEmpty().ifBlank{"—"};cell.visibility=View.VISIBLE
+                cell.text=result.getOrNull().orEmpty().ifBlank{"—"};cell.visibility=View.VISIBLE;eye.setPadding(0,0,dp(26),0)
             }
         }
     }
