@@ -34,6 +34,22 @@ import java.util.Calendar
 import kotlin.math.roundToInt
 
 private class SessionExpired: Exception("Session expired. Sign in again.")
+/** A gift-card secret may be pasted and edited, but never copied/cut to the clipboard. */
+internal class OsrGiftSecretInput(context:android.content.Context):EditText(context){
+    init{
+        customSelectionActionModeCallback=object:android.view.ActionMode.Callback{
+            private fun strip(menu:android.view.Menu){for(id in listOf(android.R.id.copy,android.R.id.cut,android.R.id.shareText))menu.removeItem(id)}
+            override fun onCreateActionMode(mode:android.view.ActionMode,menu:android.view.Menu):Boolean{strip(menu);return true}
+            override fun onPrepareActionMode(mode:android.view.ActionMode,menu:android.view.Menu):Boolean{strip(menu);return true}
+            override fun onActionItemClicked(mode:android.view.ActionMode,item:android.view.MenuItem):Boolean=item.itemId in setOf(android.R.id.copy,android.R.id.cut,android.R.id.shareText)
+            override fun onDestroyActionMode(mode:android.view.ActionMode){}
+        }
+    }
+    override fun onTextContextMenuItem(id:Int):Boolean{
+        if(id in setOf(android.R.id.copy,android.R.id.cut,android.R.id.shareText))return true
+        return super.onTextContextMenuItem(id)
+    }
+}
 private data class Section(val key:String,val title:String,val id:String,val fields:String,val primary:String,val date:String="",val amount:String="")
 private val sections=listOf(
     Section("orders","Orders","order_number","platform order_number model_number imei_number mobile_number purchase sell spent tpc cash_received payment_mode to_supply order_date order_delivered is_delivered memo stock_out_as_date cash_in_as_date","model_number","order_date","sell"),
@@ -227,6 +243,11 @@ class MainActivity: Activity() {
     private var downloadingUpdate=false
     private var installingUpdate=false
     private var activityResumed=false
+    private var giftRevealGeneration=0L
+    private var giftRevealDialog:AlertDialog?=null
+    private var giftRevealPending=false
+    private val giftFormHiders=java.util.WeakHashMap<EditText,()->Unit>()
+    private var giftDetailRequest:(String)->JSONObject={key->api.detail(sections.first{it.key=="gift_cards"},key)}
     private val installHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private val installPoll=Runnable{refreshInstallSession()}
     private var waitingInstallPermission=false
@@ -583,7 +604,7 @@ class MainActivity: Activity() {
     private fun lockSession(notify:Boolean,logout:Boolean=false){
         idleHandler.removeCallbacks(idleCheck)
         val old=api
-        vault.clear();loggedIn=false;restoring=false;awaitingRetry=false;keepingAlive=false;requestGeneration++
+        vault.clear();loggedIn=false;restoring=false;awaitingRetry=false;keepingAlive=false;requestGeneration++;hideGiftSecrets()
         // Close private dialogs, including form/popup windows, before replacing the dashboard.
         sessionDialogs.toList().forEach{runCatching{it.dismiss()}};sessionDialogs.clear()
         hideFormBlocker();activeAttachmentPreview?.close();activeAttachmentPreview=null
@@ -790,7 +811,7 @@ class MainActivity: Activity() {
         super.onResume();activityResumed=true;checkIdle();refreshInstallSession();if(loggedIn)refreshReminders()
     }
     override fun onPause(){
-        activityResumed=false;idleHandler.removeCallbacks(idleCheck);installHandler.removeCallbacks(installPoll);super.onPause()
+        activityResumed=false;hideGiftSecrets();idleHandler.removeCallbacks(idleCheck);installHandler.removeCallbacks(installPoll);super.onPause()
     }
     private fun startVerifiedInstall(release:OsrUpdate.Release){
         if(updater.supportsSessionUpdate()){
@@ -1116,7 +1137,7 @@ class MainActivity: Activity() {
         background=fieldBackground();setPopupBackgroundDrawable(rounded(surface,8));setSelection(selected.coerceIn(0,values.lastIndex));setPadding(dp(8),0,dp(8),0)
     }
     private fun showHome(){
-        ready=false;closeDrawer();updateText=null;updateButton=null;updateProgress=null;setRoot()
+        hideGiftSecrets();ready=false;closeDrawer();updateText=null;updateButton=null;updateProgress=null;setRoot()
         val wide=resources.configuration.screenWidthDp>=820
         val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         root.addView(shell,LinearLayout.LayoutParams(-1,-1))
@@ -1394,6 +1415,7 @@ class MainActivity: Activity() {
     private fun loadSection(){
         if(!loggedIn||!ready)return
         val generation=++requestGeneration;val section=active;val group=groupKey();val yr=periodYear();val mm=monthValues[chosenMonth.coerceIn(0,11)];val isMonthly=monthly;val key=periodKey()
+        hideGiftSecrets()
         val keep=beginDashboardRefresh(key,section.key)
         executor.execute{
             try{
@@ -1958,6 +1980,8 @@ class MainActivity: Activity() {
         }
     }
     private fun displayedCell(obj:JSONObject,c:Col):String{
+        // Voucher/PIN values never escape through display, generic table PDF or search feedback.
+        if(active.key=="gift_cards"&&c.k in setOf("voucher_number","voucher_pin"))return if(value(obj,c.k).isBlank())"—" else "••••"
         val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
         var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
         if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
@@ -2020,6 +2044,19 @@ class MainActivity: Activity() {
                 val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
                 val v=displayedCell(obj,c)
                 val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
+                if(active.key=="gift_cards"&&c.k in setOf("voucher_number","voucher_pin")){
+                    val field=c.k
+                    val key=value(obj,active.id)
+                    val isRecord=key.isNotBlank()&&!obj.optBoolean("is_sum_row")
+                    val item=row().apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),0,dp(4),0)}
+                    item.addView(centered(v,13f,ink),LinearLayout.LayoutParams(0,-1,1f))
+                    if(isRecord){
+                        val eye=recordActionIcon("eye",if(field=="voucher_number")"View voucher number" else "View voucher PIN",!cachedReadOnly&&!loading&&!loadError){revealGiftSecret(key,field)}
+                        item.addView(eye,LinearLayout.LayoutParams(dp(46),dp(46)))
+                    }
+                    tr.addView(item,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
+                    continue
+                }
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0&&!cachedReadOnly&&!loading&&!loadError){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{showCellDetail(c.t,v,sectionTitle())}
@@ -2041,6 +2078,72 @@ class MainActivity: Activity() {
         tableScroll.post{tableScroll.scrollTo(offset,0)}
         pages.text=if(loading&&!cachedReadOnly)"Loading…" else if(loadError&&!cachedReadOnly)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
         prev.isEnabled=page>0&&(!loading||cachedReadOnly);next.isEnabled=last<filtered.size&&(!loading||cachedReadOnly)
+    }
+    private fun hideGiftSecrets(){
+        giftRevealGeneration++;giftRevealPending=false
+        giftRevealDialog?.dismiss();giftRevealDialog=null
+        giftFormHiders.values.toList().forEach{it()}
+    }
+    private fun revealGiftSecret(key:String,field:String){
+        if(field !in setOf("voucher_number","voucher_pin")||!loggedIn||!activityResumed||vault.remaining()<=0||
+            !ready||cachedReadOnly||loading||loadError||active.key!="gift_cards"||key.isBlank()||
+            giftRevealPending||rows.none{!it.optBoolean("is_sum_row")&&value(it,"id")==key})return
+        giftRevealDialog?.dismiss();val generation=++giftRevealGeneration
+        val uiGeneration=requestGeneration;val owner=userEmail;val source=api
+        giftRevealPending=true
+        executor.execute{
+            val result=runCatching{
+                val record=giftDetailRequest(key)
+                require(value(record,"id")==key)
+                // Retain only the explicitly requested field, never the detail response.
+                value(record,field)
+            }
+            runOnUiThread{
+                if(generation!=giftRevealGeneration)return@runOnUiThread
+                giftRevealPending=false
+                if(isDestroyed||!loggedIn||!activityResumed||vault.remaining()<=0||userEmail!=owner||api!==source||
+                    requestGeneration!=uiGeneration||active.key!="gift_cards"||cachedReadOnly||loading||loadError)return@runOnUiThread
+                if(result.isFailure){
+                    if(result.exceptionOrNull() is SessionExpired)lockSession(true)
+                    else toast("Unable to view gift card details. Try again.")
+                    return@runOnUiThread
+                }
+                val displayed=result.getOrNull().orEmpty()
+                val label=if(field=="voucher_number")"Voucher Number" else "Voucher PIN"
+                val content=txt(displayed.ifBlank{"No value saved."},18f,ink,true).apply{
+                    setTextIsSelectable(false);isLongClickable=false;setPadding(dp(20),dp(20),dp(20),dp(20))
+                    isSaveEnabled=false
+                }
+                val dialog=AlertDialog.Builder(this@MainActivity).setTitle(label).setView(content).setPositiveButton("Hide",null).create()
+                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                dialog.setOnDismissListener{content.text="";if(giftRevealDialog===dialog)giftRevealDialog=null}
+                giftRevealDialog=dialog
+                dialog.show();dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE);trackSessionDialog(dialog)
+            }
+        }
+    }
+    private fun giftSecretField(input:EditText,field:String):LinearLayout{
+        val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
+        input.transformationMethod=android.text.method.PasswordTransformationMethod.getInstance()
+        input.isSaveEnabled=false
+        input.imeOptions=input.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        if(android.os.Build.VERSION.SDK_INT>=26)input.importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+        input.background=rounded(Color.TRANSPARENT,0)
+        val container=row().apply{background=fieldBackground();gravity=Gravity.CENTER_VERTICAL}
+        container.addView(input,LinearLayout.LayoutParams(0,-2,1f))
+        val toggle=recordActionIcon("eye","Show $label",true){}
+        fun setRevealed(revealed:Boolean){
+            val start=input.selectionStart.coerceIn(0,input.length());val end=input.selectionEnd.coerceIn(0,input.length())
+            input.transformationMethod=if(revealed)null else android.text.method.PasswordTransformationMethod.getInstance()
+            input.setSelection(start,end);input.typeface=uiFont()
+            toggle.setImageDrawable(icon(if(revealed)"eye_off" else "eye",gold,20))
+            toggle.contentDescription=(if(revealed)"Hide " else "Show ")+label
+            if(android.os.Build.VERSION.SDK_INT>=26)toggle.tooltipText=toggle.contentDescription
+        }
+        toggle.setOnClickListener{setRevealed(input.transformationMethod!=null)}
+        giftFormHiders[input]={setRevealed(false)}
+        container.addView(toggle,LinearLayout.LayoutParams(dp(48),dp(48)))
+        return container
     }
     private fun recordActionIcon(name:String,description:String,enabled:Boolean,action:()->Unit)=ImageButton(this).apply{
         setImageDrawable(icon(name,gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
@@ -2341,12 +2444,13 @@ class MainActivity: Activity() {
                 parent.addView(pick,LinearLayout.LayoutParams(-1,dp(46)))
                 readers[field]={if(parent.visibility==View.VISIBLE)dateValues[field].orEmpty()else ""};continue
             }
-            val edit=EditText(this).apply{
+            val giftSecret=section.key=="gift_cards"&&field in setOf("voucher_number","voucher_pin")
+            val edit=(if(giftSecret)OsrGiftSecretInput(this)else EditText(this)).apply{
                 setSingleLine(field!="memo");inputType=when{
                     field in moneyFields||field=="gc_percent"->InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                     field=="mobile_number"->InputType.TYPE_CLASS_PHONE
                     field=="card_number"||field=="statement_date"||field=="due_date_override"->InputType.TYPE_CLASS_NUMBER
-                    field=="voucher_pin"->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    giftSecret->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                     field=="memo"->InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     else->InputType.TYPE_CLASS_TEXT
                 }
@@ -2356,7 +2460,7 @@ class MainActivity: Activity() {
                 setPadding(dp(11),dp(9),dp(11),dp(9));minHeight=dp(46)
                 if(field=="card_number")filters=arrayOf(android.text.InputFilter.LengthFilter(4))
                 if(field=="memo"){minLines=3;gravity=Gravity.TOP or Gravity.START}
-                setText(if(v.isNotBlank()&&v!="-")v else if(key==null&&order&&field in moneyFields)"0" else if(key==null&&order&&field=="to_supply"&&!copying)"-" else "")
+                setText(if(giftSecret)v else if(v.isNotBlank()&&v!="-")v else if(key==null&&order&&field in moneyFields)"0" else if(key==null&&order&&field=="to_supply"&&!copying)"-" else "")
             }
             edits[field]=edit
             if(field in moneyFields){
@@ -2385,7 +2489,8 @@ class MainActivity: Activity() {
             }
             trackInput(edit)
             readers[field]={if(field in moneyFields)IndianNumbers.raw(edit.text.toString())else edit.text.toString()}
-            if(field in moneyFields){
+            if(giftSecret)parent.addView(giftSecretField(edit,field),LinearLayout.LayoutParams(-1,-2))
+            else if(field in moneyFields){
                 val currency=row().apply{background=fieldBackground()}
                 currency.addView(txt("₹",15f,muted,true).apply{setPadding(dp(12),0,0,0)})
                 currency.addView(edit,LinearLayout.LayoutParams(0,-2,1f));parent.addView(currency)
@@ -2485,6 +2590,9 @@ class MainActivity: Activity() {
         val viewport=OsrFormViewport(this,dialog,overlay,shell,scroll,box,hd,footerDivider,footer)
         dialog.setOnDismissListener{
             viewport.close()
+            if(section.key=="gift_cards")for(field in listOf("voucher_number","voucher_pin")){
+                edits[field]?.let{input->giftFormHiders.remove(input)?.invoke();input.text?.clear()};record.remove(field)
+            }
             pendingFilePreview=null
             files.values.flatten().filter{it.scheme=="file"}.forEach{OsrAttachmentMerge.delete(this@MainActivity,it)}
         }
@@ -2532,5 +2640,5 @@ class MainActivity: Activity() {
             if(picked.isNotEmpty())callback(picked)
         }
     }
-    override fun onDestroy(){idleHandler.removeCallbacks(idleCheck);vault.close();activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();pdfExecutor.shutdownNow();pendingTablePdf=null;pendingPdfOwner="";installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){idleHandler.removeCallbacks(idleCheck);hideGiftSecrets();vault.close();activeAttachmentPreview?.close();activeAttachmentPreview=null;attachmentMergeExecutor.shutdownNow();pdfExecutor.shutdownNow();pendingTablePdf=null;pendingPdfOwner="";installHandler.removeCallbacks(installPoll);hideFormBlocker();loggedIn=false;requestGeneration++;executor.shutdownNow();updatesExecutor.shutdownNow();super.onDestroy()}
 }
