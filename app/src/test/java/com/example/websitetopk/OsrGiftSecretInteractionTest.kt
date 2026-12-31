@@ -70,23 +70,30 @@ class OsrGiftSecretInteractionTest {
         try{
             showGiftTable(a);drain(a);val root=get(a,"root") as View
             assertNull(byText(root,voucher));assertNull(byText(root,pin))
-            assertEquals("•••• 0123",(byText(root,"•••• 0123") as TextView).text.toString())
+            assertNull(byText(root,"•••• 0123"));assertNull(byText(root,"••••"))
             val voucherEye=byDesc(root,"View voucher number")!!
-            assertTrue(voucherEye.isEnabled);assertTrue(voucherEye.performClick());drain(a)
+            assertTrue(voucherEye.isEnabled);assertTrue(voucherEye.parent is ViewGroup)
+            val closed=(voucherEye.parent as ViewGroup).getChildAt(0) as TextView
+            assertEquals(View.GONE,closed.visibility);assertEquals("",closed.text.toString())
+            assertTrue(voucherEye.performClick());drain(a)
             val exposed=byText(root,voucher) as TextView
-            assertFalse(exposed.isTextSelectable);assertNull(byText(root,pin))
+            assertEquals(View.VISIBLE,exposed.visibility);assertFalse(exposed.isTextSelectable);assertNull(byText(root,pin))
             assertTrue((a.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
             assertTrue(byDesc(root,"Hide voucher number")!!.performClick())
-            assertEquals("•••• 0123",exposed.text.toString())
+            assertEquals("",exposed.text.toString());assertEquals(View.GONE,exposed.visibility)
             assertTrue(byDesc(root,"View voucher PIN")!!.performClick());drain(a)
             val exposedPin=byText(root,pin) as TextView
             assertNull(byText(root,voucher));assertEquals(2,calls)
             controller.pause();shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("••••",exposedPin.text.toString());assertNull(get(a,"giftRevealTarget"))
-            controller.resume()
+            assertEquals("",exposedPin.text.toString());assertEquals(View.GONE,exposedPin.visibility);assertNull(get(a,"giftRevealTarget"))
+            controller.resume();drain(a)
+            assertTrue(byDesc(root,"View voucher number")!!.performClick());drain(a)
+            val beforeRefresh=byText(root,voucher) as TextView
+            call(a,"display");assertEquals("",beforeRefresh.text.toString());assertEquals(View.GONE,beforeRefresh.visibility)
+            assertNull(byText(root,voucher));assertNull(byText(root,"•••• 0123"))
             set(a,"cachedReadOnly",true);call(a,"display")
             assertFalse(byDesc(root,"View voucher number")!!.isEnabled);assertFalse(byDesc(root,"View voucher PIN")!!.isEnabled)
-            assertEquals(2,calls)
+            assertEquals(3,calls)
         }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
     }
     private fun openForm(a:MainActivity,key:String?,record:JSONObject,copy:Boolean):Dialog{
