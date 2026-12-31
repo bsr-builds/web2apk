@@ -2059,8 +2059,13 @@ class MainActivity: Activity() {
                     val closedText=if(field=="voucher_number"&&value(obj,"voucher_last4").matches(Regex("[A-Za-z0-9]{4}")))v
                         else if(field=="voucher_pin"&&value(obj,"voucher_pin_last4").matches(Regex("[0-9]{4}")))"•••• "+value(obj,"voucher_pin_last4")
                         else ""
-                    val secretText=centered(closedText,13f,ink).apply{visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE;setTextIsSelectable(false);isLongClickable=false;isSaveEnabled=false;maxLines=3}
-                    item.addView(secretText,LinearLayout.LayoutParams(0,-1,1f))
+                    val secretText=centered(closedText,13f,ink).apply{
+                        visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE
+                        setTextIsSelectable(false);isLongClickable=false;isSaveEnabled=false;maxLines=3
+                        // Wrap digits tightly next to the eye; cap long revealed values within the cell.
+                        maxWidth=dp(c.w-46-8);setPadding(0,0,dp(3),0)
+                    }
+                    item.addView(secretText,LinearLayout.LayoutParams(-2,-1))
                     if(isRecord){
                         val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
                         val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}
