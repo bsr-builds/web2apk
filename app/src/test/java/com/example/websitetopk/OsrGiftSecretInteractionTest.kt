@@ -68,8 +68,9 @@ class OsrGiftSecretInteractionTest {
         var calls=0
         set(a,"giftDetailRequest",{id:String->assertEquals("fixture-card",id);calls++;detail()})
         try{
-            showGiftTable(a);val root=get(a,"root") as View
+            showGiftTable(a);drain(a);val root=get(a,"root") as View
             assertNull(byText(root,voucher));assertNull(byText(root,pin))
+            assertEquals("•••• 0123",(byText(root,"•••• 0123") as TextView).text.toString())
             val voucherEye=byDesc(root,"View voucher number")!!
             assertTrue(voucherEye.isEnabled);assertTrue(voucherEye.performClick());drain(a)
             val exposed=byText(root,voucher) as TextView
