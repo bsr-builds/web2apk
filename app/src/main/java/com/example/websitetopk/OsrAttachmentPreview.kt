@@ -30,7 +30,8 @@ import kotlin.math.*
 internal class OsrAttachmentPreview(
     private val activity:Activity,
     private val accent:Int,
-    private val font:android.graphics.Typeface
+    private val font:android.graphics.Typeface,
+    private val trackDialog:(Dialog)->Unit={}
 ){
     companion object{
         const val DOWNLOAD_REQUEST=733
@@ -290,7 +291,7 @@ internal class OsrAttachmentPreview(
             pages.adapter=null;pageAdapter?.clear();pageAdapter=null
             worker.execute{file?.delete()};worker.shutdown()
         }
-        dialog.show();dialog.window?.apply{
+        dialog.show();trackDialog(dialog);dialog.window?.apply{
             addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT)
@@ -370,7 +371,7 @@ internal class OsrAttachmentPreview(
             closed=true;activeDialog=null;list.adapter=null;pageAdapter?.clear();pageAdapter=null
             worker.execute{temporary.forEach{it.delete()}};worker.shutdown()
         }
-        dialog.show();dialog.window?.apply{
+        dialog.show();trackDialog(dialog);dialog.window?.apply{
             addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             setBackgroundDrawableResource(android.R.color.transparent);setLayout(-1,-1)
         }
