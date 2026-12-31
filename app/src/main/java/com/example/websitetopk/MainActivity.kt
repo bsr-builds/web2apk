@@ -2054,14 +2054,26 @@ class MainActivity: Activity() {
                     val field=c.k
                     val key=value(obj,active.id)
                     val isRecord=key.isNotBlank()&&!obj.optBoolean("is_sum_row")
-                    val item=row().apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),0,dp(4),0)}
-                    val secretText=centered(v,13f,ink).apply{setTextIsSelectable(false);isLongClickable=false;isSaveEnabled=false;maxLines=3}
-                    item.addView(secretText,LinearLayout.LayoutParams(0,-1,1f))
+                    val item=row().apply{gravity=Gravity.CENTER;setPadding(dp(4),0,dp(4),0)}
+                    // Only server-approved last4 values; a short PIN has no suffix.
+                    val closedText=if(field=="voucher_number"&&value(obj,"voucher_last4").matches(Regex("[A-Za-z0-9]{4}")))v
+                        else if(field=="voucher_pin"&&value(obj,"voucher_pin_last4").matches(Regex("[0-9]{4}")))"•••• "+value(obj,"voucher_pin_last4")
+                        else ""
+                    val secretText=centered(closedText,13f,ink).apply{
+                        visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE
+                        setTextIsSelectable(false);isLongClickable=false;isSaveEnabled=false;maxLines=3
+                        // Wrap digits tightly next to the eye; cap long revealed values within the cell.
+                        maxWidth=dp(c.w-48-8);setPadding(0,0,dp(3),0)
+                    }
+                    item.addView(secretText,LinearLayout.LayoutParams(-2,-1))
                     if(isRecord){
                         val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
-                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}
-                        eye.setOnClickListener{revealGiftSecret(key,field,secretText,eye,v)}
-                        item.addView(eye,LinearLayout.LayoutParams(dp(46),dp(46)))
+                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}.apply{
+                            setBackgroundColor(Color.TRANSPARENT)
+                            setPadding(0,0,if(closedText.isEmpty())0 else dp(26),0)
+                        }
+                        eye.setOnClickListener{revealGiftSecret(key,field,secretText,eye,closedText)}
+                        item.addView(eye,LinearLayout.LayoutParams(dp(48),dp(48)))
                     }
                     tr.addView(item,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
                     continue
@@ -2096,7 +2108,7 @@ class MainActivity: Activity() {
         hideGiftTableSecret()
         giftFormHiders.values.toList().forEach{it()}
     }
-    private fun revealGiftSecret(key:String,field:String,cell:TextView,eye:ImageButton,masked:String){
+    private fun revealGiftSecret(key:String,field:String,cell:TextView,eye:ImageButton,closedText:String){
         if(field !in setOf("voucher_number","voucher_pin")||!loggedIn||!activityResumed||vault.remaining()<=0||
             !ready||cachedReadOnly||loading||loadError||active.key!="gift_cards"||key.isBlank()||
             rows.none{!it.optBoolean("is_sum_row")&&value(it,"id")==key})return
@@ -2111,8 +2123,8 @@ class MainActivity: Activity() {
             eye.contentDescription=(if(revealed)"Hide " else "View ")+label
             if(android.os.Build.VERSION.SDK_INT>=26)eye.tooltipText=eye.contentDescription
         }
-        giftRevealReset={cell.text=masked;setEye(false)}
-        cell.text="Loading…";setEye(true)
+        giftRevealReset={cell.text=closedText;cell.visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE;eye.setPadding(0,0,if(closedText.isEmpty())0 else dp(26),0);setEye(false)}
+        setEye(true)
         val uiGeneration=requestGeneration;val owner=userEmail;val source=api
         giftRevealPending=true
         executor.execute{
@@ -2133,7 +2145,7 @@ class MainActivity: Activity() {
                     else toast("Unable to view gift card details. Try again.")
                     return@runOnUiThread
                 }
-                cell.text=result.getOrNull().orEmpty().ifBlank{"—"}
+                cell.text=result.getOrNull().orEmpty().ifBlank{"—"};cell.visibility=View.VISIBLE;eye.setPadding(0,0,dp(26),0)
             }
         }
     }
