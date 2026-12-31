@@ -57,7 +57,7 @@ class OsrGiftSecretInteractionTest {
         .put("voucher_pin",pin).put("balance",100).put("remaining_balance",50)
     private fun showGiftTable(a:MainActivity){
         val masked=JSONObject().put("id","fixture-card").put("brand","Synthetic")
-            .put("voucher_number","•••• 0123").put("voucher_pin","Tap Edit to view").put("balance",100).put("remaining_balance",50)
+            .put("voucher_number","•••• 0123").put("voucher_last4","0123").put("voucher_pin","Tap Edit to view").put("balance",100).put("remaining_balance",50)
         val data=JSONObject().put("ok",true).put("metrics",JSONArray()).put("tables",JSONObject().put("gift_cards",JSONArray().put(masked)))
         set(a,"fullDashboard",true);set(a,"cacheKey",call(a,"periodKey"));set(a,"dashboard",data)
         call(a,"showHome")
@@ -72,28 +72,25 @@ class OsrGiftSecretInteractionTest {
             assertNull(byText(root,voucher));assertNull(byText(root,pin))
             val voucherEye=byDesc(root,"View voucher number")!!
             assertTrue(voucherEye.isEnabled);assertTrue(voucherEye.performClick());drain(a)
-            var dialog=get(a,"giftRevealDialog") as Dialog;assertTrue(dialog.isShowing)
-            var decor=dialog.window!!.decorView
-            val exposed=byText(decor,voucher) as TextView
-            assertFalse(exposed.isTextSelectable);assertNull(byText(decor,pin))
-            assertTrue((dialog.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
-            dialog.dismiss();shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("",exposed.text.toString())
+            val exposed=byText(root,voucher) as TextView
+            assertFalse(exposed.isTextSelectable);assertNull(byText(root,pin))
+            assertTrue((a.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
+            assertTrue(byDesc(root,"Hide voucher number")!!.performClick())
+            assertEquals("•••• 0123",exposed.text.toString())
             assertTrue(byDesc(root,"View voucher PIN")!!.performClick());drain(a)
-            dialog=get(a,"giftRevealDialog") as Dialog;decor=dialog.window!!.decorView
-            val exposedPin=byText(decor,pin) as TextView
-            assertNull(byText(decor,voucher));assertEquals(2,calls)
+            val exposedPin=byText(root,pin) as TextView
+            assertNull(byText(root,voucher));assertEquals(2,calls)
             controller.pause();shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(dialog.isShowing);assertEquals("",exposedPin.text.toString());assertNull(get(a,"giftRevealDialog"))
+            assertEquals("••••",exposedPin.text.toString());assertNull(get(a,"giftRevealTarget"))
             controller.resume()
             set(a,"cachedReadOnly",true);call(a,"display")
             assertFalse(byDesc(root,"View voucher number")!!.isEnabled);assertFalse(byDesc(root,"View voucher PIN")!!.isEnabled)
             assertEquals(2,calls)
         }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
     }
-    private fun openForm(a:MainActivity,key:String?,record:JSONObject,copy:Boolean):Dialog{
-        MainActivity::class.java.declaredMethods.first{it.name=="form"&&it.parameterCount==7}.apply{isAccessible=true}
-            .invoke(a,giftSection(),key,record,emptyList<JSONObject>(),emptyList<JSONObject>(),emptyList<JSONObject>(),copy)
+    private fun openForm(a:MainActivity,key:String?,record:JSONObject,copy:Boolean,checkBalance:Boolean=false):Dialog{
+        MainActivity::class.java.declaredMethods.first{it.name=="form"&&it.parameterCount==8}.apply{isAccessible=true}
+            .invoke(a,giftSection(),key,record,emptyList<JSONObject>(),emptyList<JSONObject>(),emptyList<JSONObject>(),copy,checkBalance)
         return (get(a,"sessionDialogs") as Set<*>).filterIsInstance<Dialog>().last{it.isShowing}
     }
     @Test fun addEditCopyEyesAreIndependentAndCopyIsBlocked(){
@@ -132,4 +129,40 @@ class OsrGiftSecretInteractionTest {
             }
         }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
     }
+    @Test fun manualBalanceGuideRequiresExplicitConfirmation(){
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup();val a=controller.get()
+        val vault=authorized(a)
+        try{
+            showGiftTable(a)
+            val form=openForm(a,"fixture-card",detail().put("brand","Flipkart"),false)
+            val root=form.window!!.decorView
+            val remaining=find(root){it is android.widget.EditText&&it.text.toString()=="50"} as android.widget.EditText
+            assertTrue(byDesc(root,"Check remaining balance")!!.performClick())
+            val guide=(get(a,"sessionDialogs") as Set<*>).filterIsInstance<android.app.AlertDialog>().last{it.isShowing}
+            val decor=guide.window!!.decorView
+            byText(decor,"Check on Flipkart")!!.performClick()
+            val intent=shadowOf(a).nextStartedActivity
+            assertEquals(android.content.Intent.ACTION_VIEW,intent.action)
+            assertEquals("https://www.flipkart.com/rv/egv",intent.data.toString())
+            assertNull(intent.extras)
+            val amount=find(decor){it is android.widget.EditText&&it.hint.toString()=="Balance shown (₹)"} as android.widget.EditText
+            amount.setText("32.50")
+            guide.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            assertTrue(guide.isShowing);assertEquals("50",remaining.text.toString())
+            val agreed=byText(decor,"I confirmed this amount on the issuer site") as android.widget.CheckBox
+            agreed.isChecked=true
+            guide.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            assertFalse(guide.isShowing);assertEquals("32.50",remaining.text.toString())
+            form.dismiss()
+        }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
+    }
+    @Test fun officialRoutesAndReportedAmountAreStrict(){
+        assertEquals(2,OsrGiftBalanceGuide.routes("Flipkart","").size)
+        assertTrue(OsrGiftBalanceGuide.routes("https://malicious.invalid","").isEmpty())
+        assertNull(OsrGiftBalanceGuide.reportedAmount("1.00",false))
+        for(bad in listOf("-1","1e3","12.345","NaN","1234567890123"))assertNull(OsrGiftBalanceGuide.reportedAmount(bad,true))
+        assertEquals("0",OsrGiftBalanceGuide.reportedAmount("0",true))
+        assertEquals("32.50",OsrGiftBalanceGuide.reportedAmount("32.50",true))
+    }
+
 }
