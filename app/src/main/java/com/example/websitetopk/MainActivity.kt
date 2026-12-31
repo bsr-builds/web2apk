@@ -246,7 +246,6 @@ class MainActivity: Activity() {
     private var giftRevealGeneration=0L
     private var giftRevealReset:(()->Unit)?=null
     private var giftRevealTarget:TextView?=null
-    private val giftBalanceResumes=java.util.WeakHashMap<android.app.Dialog,()->Unit>()
     private var giftRevealPending=false
     private val giftFormHiders=java.util.WeakHashMap<EditText,()->Unit>()
     private var giftDetailRequest:(String)->JSONObject={key->api.detail(sections.first{it.key=="gift_cards"},key)}
@@ -810,7 +809,7 @@ class MainActivity: Activity() {
         if(activityResumed&&installingUpdate&&state.status!="success")installHandler.postDelayed(installPoll,500)
     }
     override fun onResume(){
-        super.onResume();activityResumed=true;checkIdle();refreshInstallSession();if(loggedIn){giftBalanceResumes.values.toList().forEach{it()};refreshReminders()}
+        super.onResume();activityResumed=true;checkIdle();refreshInstallSession();if(loggedIn)refreshReminders()
     }
     override fun onPause(){
         activityResumed=false;hideGiftSecrets();idleHandler.removeCallbacks(idleCheck);installHandler.removeCallbacks(installPoll);super.onPause()
@@ -1722,7 +1721,7 @@ class MainActivity: Activity() {
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
     private fun columns():List<Col> = when(active.key){
         "orders"->listOf(Col("platform","Platform"),Col("order_number","Order #",140),Col("model_number","Model",165),Col("imei_number","IMEI",155),Col("purchase","Purchase (₹)",120,true,true),Col("sell","Sell (₹)",120,true,true),Col("profit_loss","Profit/Loss (₹)",130,true,true),Col("tpc","TPC",100),Col("payment_mode","Payment Mode",165),Col("spent","Spent (₹)",120,true,true),Col("order_date","Order Date",125,false,true),Col("order_delivered","Delivery Date",125,false,true),Col("mobile_number","Mobile Number",145),Col("files","Files",115),Col("to_supply","To Supply"),Col("cash_received","Cash Received (₹)",145,true,true),Col("memo","Memo",190),Col("is_delivered","Delivery Status",135))
-        "gift_cards"->listOf(Col("brand","Brand"),Col("voucher_number","Voucher Number",220),Col("voucher_pin","PIN",155),Col("expiry_date","Expiry Date",125,false,true),Col("balance","Balance (₹)",120,true,true),Col("remaining_balance","Remaining (₹)",180,true,true),Col("gc_platform","App/Website",145),Col("gc_percent","Discount (%)"),Col("mobile_number","Mobile",130),Col("gc_payment_mode","Bank Account/Card",150),Col("display_spent","Spent (₹)",120,true,true),Col("redeem_status","Redeem Status"))
+        "gift_cards"->listOf(Col("brand","Brand"),Col("voucher_number","Voucher Number",220),Col("voucher_pin","PIN",155),Col("expiry_date","Expiry Date",125,false,true),Col("balance","Balance (₹)",120,true,true),Col("remaining_balance","Remaining (₹)",130,true,true),Col("gc_platform","App/Website",145),Col("gc_percent","Discount (%)"),Col("mobile_number","Mobile",130),Col("gc_payment_mode","Bank Account/Card",150),Col("display_spent","Spent (₹)",120,true,true),Col("redeem_status","Redeem Status"))
         "bank_accounts"->listOf(Col("bank_account_name","Bank Name",145),Col("holder_name","Account Holder",160),Col("account_number","Account Number",140),Col("ifsc_code","IFSC Code"),Col("status","Status"),Col("total_deposits","Total Deposits",135,true,true),Col("deposit_count","Deposit Count",125),Col("statement","Statement",135),Col("updated_at","Updated At",140))
         "cash_deposits"->listOf(Col("bank_name","Bank Name",150),Col("holder_name","Holder",155),Col("account_number","Account Number",140),Col("ifsc_code","IFSC Code"),Col("deposit_amount","Amount (₹)",130,true,true),Col("transaction_id","Transaction/Reference Number",200),Col("deposit_date","Deposit Date",135,false,true))
         "debit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_number","Card Number"),Col("total_spends","Spends",130,true,true),Col("status","Status"),Col("updated_at","Updated At",140))
@@ -2067,14 +2066,6 @@ class MainActivity: Activity() {
                     tr.addView(item,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
                     continue
                 }
-                if(active.key=="gift_cards"&&c.k=="remaining_balance"){
-                    val key=value(obj,active.id)
-                    val item=row().apply{setPadding(dp(4),0,dp(4),0)}
-                    item.addView(centered(v.ifBlank{"—"},13f,color),LinearLayout.LayoutParams(0,-1,1f))
-                    if(key.isNotBlank()&&!obj.optBoolean("is_sum_row"))item.addView(recordActionIcon("refresh","Check remaining balance",!cachedReadOnly&&!loading&&!loadError){openForm(key,checkBalance=true)},LinearLayout.LayoutParams(dp(46),dp(46)))
-                    tr.addView(item,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
-                    continue
-                }
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
                 if(fileCol&&arr!=null&&arr.length()>0&&!cachedReadOnly&&!loading&&!loadError){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{showCellDetail(c.t,v,sectionTitle())}
@@ -2146,44 +2137,6 @@ class MainActivity: Activity() {
             }
         }
     }
-    private fun showGiftBalanceGuide(brand:String,platform:String,remaining:EditText,formDialog:android.app.Dialog){
-        if(!loggedIn||!activityResumed||vault.remaining()<=0||!formDialog.isShowing)return
-        val box=column().apply{setPadding(dp(16),dp(12),dp(16),dp(12))}
-        box.addView(txt("Open the official issuer. Check the balance yourself, then enter the amount shown. OSR cannot verify it automatically.",14f,ink))
-        val status=txt("",13f,muted)
-        val loader=ProgressBar(this).apply{visibility=View.GONE;isIndeterminate=true}
-        val guide=AlertDialog.Builder(this).setTitle("Check Remaining Balance").setView(ScrollView(this).apply{addView(box)})
-            .setNegativeButton("Cancel",null).setPositiveButton("Use reported balance",null).create()
-        for(route in OsrGiftBalanceGuide.routes(brand,platform)){
-            box.addView(button(route.label,false).apply{
-                setOnClickListener{
-                    if(!loggedIn||vault.remaining()<=0)return@setOnClickListener
-                    loader.visibility=View.VISIBLE;status.text="Opening official issuer…"
-                    try{
-                        startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(route.url)))
-                        status.text="Check the balance on the issuer website."
-                    }catch(_:Exception){loader.visibility=View.GONE;status.text="Could not open the issuer website."}
-                    // A browser handoff may not pause this activity; never leave a fake balance-check loader.
-                    loader.visibility=View.GONE
-                }
-            },LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
-        }
-        box.addView(loader,LinearLayout.LayoutParams(dp(28),dp(28)))
-        box.addView(status)
-        val amount=EditText(this).apply{hint="Balance shown (₹)";inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL;isSaveEnabled=false}
-        box.addView(amount,LinearLayout.LayoutParams(-1,-2))
-        val confirmed=CheckBox(this).apply{text="I confirmed this amount on the issuer site";isSaveEnabled=false}
-        box.addView(confirmed)
-        guide.setOnDismissListener{amount.text?.clear();giftBalanceResumes.remove(guide)}
-        guide.show();guide.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE);trackSessionDialog(guide)
-        giftBalanceResumes[guide]={loader.visibility=View.GONE;status.text="Return to the issuer if needed. Confirm the amount before applying."}
-        guide.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-            if(!loggedIn||vault.remaining()<=0||!formDialog.isShowing){guide.dismiss();return@setOnClickListener}
-            val reported=OsrGiftBalanceGuide.reportedAmount(amount.text.toString(),confirmed.isChecked)
-            if(reported==null){status.text="Enter a valid nonnegative amount and confirm it.";return@setOnClickListener}
-            remaining.setText(reported);guide.dismiss()
-        }
-    }
     private fun giftSecretField(input:EditText,field:String):LinearLayout{
         val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
         input.transformationMethod=android.text.method.PasswordTransformationMethod.getInstance()
@@ -2213,7 +2166,7 @@ class MainActivity: Activity() {
         if(android.os.Build.VERSION.SDK_INT>=26)tooltipText=description
         setOnClickListener{action()}
     }
-    private fun openForm(key:String?,copyFrom:String?=null,checkBalance:Boolean=false){
+    private fun openForm(key:String?,copyFrom:String?=null){
         if(!loggedIn||!add.isEnabled||cachedReadOnly||loading||loadError)return
         val section=active;val gen=requestGeneration
         val copying=copyFrom!=null
@@ -2230,15 +2183,14 @@ class MainActivity: Activity() {
                 val banks=if(section.key in setOf("cash_deposits","bill_payments","gift_cards"))api.list(sections.first{it.key=="bank_accounts"}) else emptyList()
                 val cards=if(section.key in setOf("bill_payments","gift_cards"))api.list(sections.first{it.key=="credit_cards"}) else emptyList()
                 val debitCards=if(section.key=="gift_cards")api.list(sections.first{it.key=="debit_cards"}) else emptyList()
-                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration&&active.key==section.key){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards,debitCards,copying,checkBalance)}}
+                runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration&&active.key==section.key){progress.visibility=View.GONE;add.isEnabled=true;form(section,key,detail,banks,cards,debitCards,copying)}}
             }catch(e:Exception){runOnUiThread{if(!isDestroyed&&loggedIn&&gen==requestGeneration&&active.key==section.key){progress.visibility=View.GONE;add.isEnabled=true;fail(e)}}}
         }
     }
-    private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>,debitCards:List<JSONObject>,copying:Boolean=false,checkBalance:Boolean=false){
+    private fun form(section:Section,key:String?,record:JSONObject,banks:List<JSONObject>,cards:List<JSONObject>,debitCards:List<JSONObject>,copying:Boolean=false){
         val box=column().apply{setPadding(dp(16),dp(10),dp(16),dp(18));isFocusableInTouchMode=true}
         val readers=linkedMapOf<String,()->String>()
         var giftPaymentValid:()->Boolean={true}
-        var balanceCheckAction:ImageButton?=null
         val accountChoices=banks.map{OsrPaymentChoices.Account(value(it,"id"),value(it,"bank_account_name"),value(it,"holder_name"),value(it,"account_last4"))}
         val edits=linkedMapOf<String,EditText>()
         val fieldBoxes=linkedMapOf<String,LinearLayout>()
@@ -2556,14 +2508,7 @@ class MainActivity: Activity() {
             else if(field in moneyFields){
                 val currency=row().apply{background=fieldBackground()}
                 currency.addView(txt("₹",15f,muted,true).apply{setPadding(dp(12),0,0,0)})
-                currency.addView(edit,LinearLayout.LayoutParams(0,-2,1f))
-                if(section.key=="gift_cards"&&field=="remaining_balance"){
-                    balanceCheckAction=recordActionIcon("refresh","Check remaining balance",true){
-                        showGiftBalanceGuide(edits["brand"]?.text?.toString().orEmpty(),edits["gc_platform"]?.text?.toString().orEmpty(),edit,dialog)
-                    }
-                    currency.addView(balanceCheckAction,LinearLayout.LayoutParams(dp(48),dp(48)))
-                }
-                parent.addView(currency)
+                currency.addView(edit,LinearLayout.LayoutParams(0,-2,1f));parent.addView(currency)
             }else parent.addView(edit,LinearLayout.LayoutParams(-1,-2))
         }
         if(order){
@@ -2671,7 +2616,6 @@ class MainActivity: Activity() {
         box.requestFocus() // Opening Add/Edit/Copy must not raise the keyboard.
         dialog.show();trackSessionDialog(dialog)
         viewport.attach()
-        if(checkBalance&&section.key=="gift_cards")balanceCheckAction?.performClick()
     }
     @Deprecated("Legacy file picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
