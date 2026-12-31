@@ -57,7 +57,7 @@ class OsrGiftSecretInteractionTest {
         .put("voucher_pin",pin).put("balance",100).put("remaining_balance",50)
     private fun showGiftTable(a:MainActivity){
         val masked=JSONObject().put("id","fixture-card").put("brand","Synthetic")
-            .put("voucher_number","•••• 0123").put("voucher_pin","Tap Edit to view").put("balance",100).put("remaining_balance",50)
+            .put("voucher_number","•••• 0123").put("voucher_last4","0123").put("voucher_pin","Tap Edit to view").put("balance",100).put("remaining_balance",50)
         val data=JSONObject().put("ok",true).put("metrics",JSONArray()).put("tables",JSONObject().put("gift_cards",JSONArray().put(masked)))
         set(a,"fullDashboard",true);set(a,"cacheKey",call(a,"periodKey"));set(a,"dashboard",data)
         call(a,"showHome")
@@ -68,23 +68,21 @@ class OsrGiftSecretInteractionTest {
         var calls=0
         set(a,"giftDetailRequest",{id:String->assertEquals("fixture-card",id);calls++;detail()})
         try{
-            showGiftTable(a);val root=get(a,"root") as View
+            showGiftTable(a);drain(a);val root=get(a,"root") as View
             assertNull(byText(root,voucher));assertNull(byText(root,pin))
+            assertEquals("•••• 0123",(byText(root,"•••• 0123") as TextView).text.toString())
             val voucherEye=byDesc(root,"View voucher number")!!
             assertTrue(voucherEye.isEnabled);assertTrue(voucherEye.performClick());drain(a)
-            var dialog=get(a,"giftRevealDialog") as Dialog;assertTrue(dialog.isShowing)
-            var decor=dialog.window!!.decorView
-            val exposed=byText(decor,voucher) as TextView
-            assertFalse(exposed.isTextSelectable);assertNull(byText(decor,pin))
-            assertTrue((dialog.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
-            dialog.dismiss();shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("",exposed.text.toString())
+            val exposed=byText(root,voucher) as TextView
+            assertFalse(exposed.isTextSelectable);assertNull(byText(root,pin))
+            assertTrue((a.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
+            assertTrue(byDesc(root,"Hide voucher number")!!.performClick())
+            assertEquals("•••• 0123",exposed.text.toString())
             assertTrue(byDesc(root,"View voucher PIN")!!.performClick());drain(a)
-            dialog=get(a,"giftRevealDialog") as Dialog;decor=dialog.window!!.decorView
-            val exposedPin=byText(decor,pin) as TextView
-            assertNull(byText(decor,voucher));assertEquals(2,calls)
+            val exposedPin=byText(root,pin) as TextView
+            assertNull(byText(root,voucher));assertEquals(2,calls)
             controller.pause();shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(dialog.isShowing);assertEquals("",exposedPin.text.toString());assertNull(get(a,"giftRevealDialog"))
+            assertEquals("••••",exposedPin.text.toString());assertNull(get(a,"giftRevealTarget"))
             controller.resume()
             set(a,"cachedReadOnly",true);call(a,"display")
             assertFalse(byDesc(root,"View voucher number")!!.isEnabled);assertFalse(byDesc(root,"View voucher PIN")!!.isEnabled)

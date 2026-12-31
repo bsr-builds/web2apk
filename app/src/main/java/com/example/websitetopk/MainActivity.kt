@@ -244,7 +244,8 @@ class MainActivity: Activity() {
     private var installingUpdate=false
     private var activityResumed=false
     private var giftRevealGeneration=0L
-    private var giftRevealDialog:AlertDialog?=null
+    private var giftRevealReset:(()->Unit)?=null
+    private var giftRevealTarget:TextView?=null
     private var giftRevealPending=false
     private val giftFormHiders=java.util.WeakHashMap<EditText,()->Unit>()
     private var giftDetailRequest:(String)->JSONObject={key->api.detail(sections.first{it.key=="gift_cards"},key)}
@@ -1720,7 +1721,7 @@ class MainActivity: Activity() {
     private data class Col(val k:String,val t:String,val w:Int=120,val num:Boolean=false,val sortable:Boolean=false)
     private fun columns():List<Col> = when(active.key){
         "orders"->listOf(Col("platform","Platform"),Col("order_number","Order #",140),Col("model_number","Model",165),Col("imei_number","IMEI",155),Col("purchase","Purchase (₹)",120,true,true),Col("sell","Sell (₹)",120,true,true),Col("profit_loss","Profit/Loss (₹)",130,true,true),Col("tpc","TPC",100),Col("payment_mode","Payment Mode",165),Col("spent","Spent (₹)",120,true,true),Col("order_date","Order Date",125,false,true),Col("order_delivered","Delivery Date",125,false,true),Col("mobile_number","Mobile Number",145),Col("files","Files",115),Col("to_supply","To Supply"),Col("cash_received","Cash Received (₹)",145,true,true),Col("memo","Memo",190),Col("is_delivered","Delivery Status",135))
-        "gift_cards"->listOf(Col("brand","Brand"),Col("voucher_number","Voucher Number",150),Col("voucher_pin","PIN",130),Col("expiry_date","Expiry Date",125,false,true),Col("balance","Balance (₹)",120,true,true),Col("remaining_balance","Remaining (₹)",130,true,true),Col("gc_platform","App/Website",145),Col("gc_percent","Discount (%)"),Col("mobile_number","Mobile",130),Col("gc_payment_mode","Bank Account/Card",150),Col("display_spent","Spent (₹)",120,true,true),Col("redeem_status","Redeem Status"))
+        "gift_cards"->listOf(Col("brand","Brand"),Col("voucher_number","Voucher Number",220),Col("voucher_pin","PIN",155),Col("expiry_date","Expiry Date",125,false,true),Col("balance","Balance (₹)",120,true,true),Col("remaining_balance","Remaining (₹)",130,true,true),Col("gc_platform","App/Website",145),Col("gc_percent","Discount (%)"),Col("mobile_number","Mobile",130),Col("gc_payment_mode","Bank Account/Card",150),Col("display_spent","Spent (₹)",120,true,true),Col("redeem_status","Redeem Status"))
         "bank_accounts"->listOf(Col("bank_account_name","Bank Name",145),Col("holder_name","Account Holder",160),Col("account_number","Account Number",140),Col("ifsc_code","IFSC Code"),Col("status","Status"),Col("total_deposits","Total Deposits",135,true,true),Col("deposit_count","Deposit Count",125),Col("statement","Statement",135),Col("updated_at","Updated At",140))
         "cash_deposits"->listOf(Col("bank_name","Bank Name",150),Col("holder_name","Holder",155),Col("account_number","Account Number",140),Col("ifsc_code","IFSC Code"),Col("deposit_amount","Amount (₹)",130,true,true),Col("transaction_id","Transaction/Reference Number",200),Col("deposit_date","Deposit Date",135,false,true))
         "debit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_number","Card Number"),Col("total_spends","Spends",130,true,true),Col("status","Status"),Col("updated_at","Updated At",140))
@@ -1981,7 +1982,11 @@ class MainActivity: Activity() {
     }
     private fun displayedCell(obj:JSONObject,c:Col):String{
         // Voucher/PIN values never escape through display, generic table PDF or search feedback.
-        if(active.key=="gift_cards"&&c.k in setOf("voucher_number","voucher_pin"))return if(value(obj,c.k).isBlank())"—" else "••••"
+        if(active.key=="gift_cards"&&c.k in setOf("voucher_number","voucher_pin")){
+            if(c.k=="voucher_pin")return if(value(obj,c.k).isBlank())"—" else "••••"
+            val suffix=value(obj,"voucher_last4").takeIf{it.matches(Regex("[A-Za-z0-9]{4}"))}
+            return if(value(obj,c.k).isBlank())"—" else if(suffix!=null)"•••• "+suffix else "••••"
+        }
         val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
         var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
         if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
@@ -2014,6 +2019,7 @@ class MainActivity: Activity() {
     }
     private fun display(){
         if(!ready||!loggedIn)return
+        hideGiftTableSecret()
         statusChips.forEach{(key,b)->b.setTextColor(if(key==statusFilter)white else gold);b.background=rounded(if(key==statusFilter)accent else goldBg,6);b.isSelected=key==statusFilter}
         tableFilterButton.text=filterTitle(active.key);tableFilterButton.isEnabled=!loading&&!loadError
         val base=rows.filter{withinPeriod(it)}
@@ -2049,9 +2055,12 @@ class MainActivity: Activity() {
                     val key=value(obj,active.id)
                     val isRecord=key.isNotBlank()&&!obj.optBoolean("is_sum_row")
                     val item=row().apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),0,dp(4),0)}
-                    item.addView(centered(v,13f,ink),LinearLayout.LayoutParams(0,-1,1f))
+                    val secretText=centered(v,13f,ink).apply{setTextIsSelectable(false);isLongClickable=false;isSaveEnabled=false;maxLines=3}
+                    item.addView(secretText,LinearLayout.LayoutParams(0,-1,1f))
                     if(isRecord){
-                        val eye=recordActionIcon("eye",if(field=="voucher_number")"View voucher number" else "View voucher PIN",!cachedReadOnly&&!loading&&!loadError){revealGiftSecret(key,field)}
+                        val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
+                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}
+                        eye.setOnClickListener{revealGiftSecret(key,field,secretText,eye,v)}
                         item.addView(eye,LinearLayout.LayoutParams(dp(46),dp(46)))
                     }
                     tr.addView(item,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
@@ -2079,16 +2088,31 @@ class MainActivity: Activity() {
         pages.text=if(loading&&!cachedReadOnly)"Loading…" else if(loadError&&!cachedReadOnly)"Unavailable" else if(filtered.isEmpty())"0 entries" else "${first+1}–$last of ${filtered.size}"
         prev.isEnabled=page>0&&(!loading||cachedReadOnly);next.isEnabled=last<filtered.size&&(!loading||cachedReadOnly)
     }
-    private fun hideGiftSecrets(){
+    private fun hideGiftTableSecret(){
         giftRevealGeneration++;giftRevealPending=false
-        giftRevealDialog?.dismiss();giftRevealDialog=null
+        giftRevealReset?.invoke();giftRevealReset=null;giftRevealTarget=null
+    }
+    private fun hideGiftSecrets(){
+        hideGiftTableSecret()
         giftFormHiders.values.toList().forEach{it()}
     }
-    private fun revealGiftSecret(key:String,field:String){
+    private fun revealGiftSecret(key:String,field:String,cell:TextView,eye:ImageButton,masked:String){
         if(field !in setOf("voucher_number","voucher_pin")||!loggedIn||!activityResumed||vault.remaining()<=0||
             !ready||cachedReadOnly||loading||loadError||active.key!="gift_cards"||key.isBlank()||
-            giftRevealPending||rows.none{!it.optBoolean("is_sum_row")&&value(it,"id")==key})return
-        giftRevealDialog?.dismiss();val generation=++giftRevealGeneration
+            rows.none{!it.optBoolean("is_sum_row")&&value(it,"id")==key})return
+        val same=giftRevealTarget===cell
+        hideGiftTableSecret()
+        if(same)return
+        val generation=++giftRevealGeneration
+        giftRevealTarget=cell
+        val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
+        fun setEye(revealed:Boolean){
+            eye.setImageDrawable(icon(if(revealed)"eye_off" else "eye",gold,20))
+            eye.contentDescription=(if(revealed)"Hide " else "View ")+label
+            if(android.os.Build.VERSION.SDK_INT>=26)eye.tooltipText=eye.contentDescription
+        }
+        giftRevealReset={cell.text=masked;setEye(false)}
+        cell.text="Loading…";setEye(true)
         val uiGeneration=requestGeneration;val owner=userEmail;val source=api
         giftRevealPending=true
         executor.execute{
@@ -2104,21 +2128,12 @@ class MainActivity: Activity() {
                 if(isDestroyed||!loggedIn||!activityResumed||vault.remaining()<=0||userEmail!=owner||api!==source||
                     requestGeneration!=uiGeneration||active.key!="gift_cards"||cachedReadOnly||loading||loadError)return@runOnUiThread
                 if(result.isFailure){
+                    hideGiftTableSecret()
                     if(result.exceptionOrNull() is SessionExpired)lockSession(true)
                     else toast("Unable to view gift card details. Try again.")
                     return@runOnUiThread
                 }
-                val displayed=result.getOrNull().orEmpty()
-                val label=if(field=="voucher_number")"Voucher Number" else "Voucher PIN"
-                val content=txt(displayed.ifBlank{"No value saved."},18f,ink,true).apply{
-                    setTextIsSelectable(false);isLongClickable=false;setPadding(dp(20),dp(20),dp(20),dp(20))
-                    isSaveEnabled=false
-                }
-                val dialog=AlertDialog.Builder(this@MainActivity).setTitle(label).setView(content).setPositiveButton("Hide",null).create()
-                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                dialog.setOnDismissListener{content.text="";if(giftRevealDialog===dialog)giftRevealDialog=null}
-                giftRevealDialog=dialog
-                dialog.show();dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE);trackSessionDialog(dialog)
+                cell.text=result.getOrNull().orEmpty().ifBlank{"—"}
             }
         }
     }
