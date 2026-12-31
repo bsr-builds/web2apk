@@ -128,7 +128,7 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
         })
         verified=true
         validateSession()
-        if(vault.remaining()<=0)throw SessionExpired()
+        if(!vault.confirmValidation())throw SessionExpired()
     }
     fun keepAlive(){validateSession()}
     fun list(section:Section):List<JSONObject>{
@@ -209,6 +209,8 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
 
 class MainActivity: Activity() {
     private lateinit var api:OsrApi
+    // Request boundary; production always uses the authenticated API.
+    private var dashboardRequest:(String,Int,Boolean,Int)->JSONObject={g,y,m,mo->api.dashboard(g,y,m,mo)}
     private lateinit var vault:OsrSessionVault
     private val idleHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private val idleCheck=Runnable{checkIdle()}
@@ -387,7 +389,7 @@ class MainActivity: Activity() {
         return if(monthly)java.text.DateFormatSymbols(Locale.US).months[monthValues[chosenMonth.coerceIn(0,11)]-1]+" "+(if(monthValues[chosenMonth.coerceIn(0,11)]<4)fy+1 else fy) else "Financial year $fy–"+(fy+1)
     }
     private fun chooseTablePdf(title:String,headers:List<String>,count:Int,cell:(Int,Int)->String,period:String=pdfPeriod(),note:String="",widths:List<Int> = headers.map{140}){
-        if(!loggedIn||isDestroyed||pdfExporting||pendingTablePdf!=null)return
+        if(!loggedIn||isDestroyed||cachedReadOnly||loading||loadError||pdfExporting||pendingTablePdf!=null)return
         if(count==0){toast("No records to export.");return}
         if(count>10000){toast("Select a smaller date range or apply filters.");return}
         try{
@@ -481,29 +483,33 @@ class MainActivity: Activity() {
         window.statusBarColor=navy;window.navigationBarColor=navy
         vault=OsrSessionVault(this);api=newApi();updater=OsrUpdate(this)
         appliedUpdateVersion=updater.appliedVersion();appliedUpdateVersion?.let{updateStatus="Update applied · v"+it}
-        val saved=vault.restore()
-        if(saved!=null)restoreSession(saved)else showLogin()
+        restoreSession()
     }
     private fun newApi()=OsrApi(this,vault){source->runOnUiThread{if(!isDestroyed&&loggedIn&&api===source)lockSession(true)}}
-    private fun restoreSession(saved:OsrSessionVault.Session){
+    private fun restoreSession(){
         if(restoring)return
         restoring=true;awaitingRetry=false;setRoot()
         root.addView(blockingOverlay("VERIFYING SESSION...","Checking your existing sign-in"),LinearLayout.LayoutParams(-1,-1))
         val current=api
         executor.execute{
-            val result=runCatching{current.restore(saved)}
+            // Read/decrypt only on the worker, and read the display snapshot only after
+            // the authenticated server session endpoint accepts the saved cookie.
+            val saved=runCatching{vault.restore()}.getOrNull()
+            val result=if(saved==null)Result.failure<JSONObject?>(SessionExpired()) else runCatching{
+                current.restore(saved);vault.cachedDashboard()
+            }
             runOnUiThread{
                 if(isDestroyed||api!==current)return@runOnUiThread
                 restoring=false
-                if(result.isSuccess&&vault.remaining()>0){
-                    enterSession(saved.email,restoreCache=true)
+                if(saved!=null&&result.isSuccess&&vault.remaining()>0){
+                    enterSession(saved.email,result.getOrNull())
                 }else if(result.exceptionOrNull() is SessionExpired||vault.remaining()<=0){
                     lockSession(false)
                 }else{
                     // No private data is displayed on a retryable connection failure.
                     awaitingRetry=true;setRoot();root.gravity=Gravity.CENTER
                     root.addView(txt("Unable to verify your existing session.",14f,ink,true))
-                    root.addView(button("Retry",true).apply{setOnClickListener{vault.restore()?.let{restoreSession(it)}?:lockSession(false)}})
+                    root.addView(button("Retry",true).apply{setOnClickListener{restoreSession()}})
                     root.addView(button("Sign in again",false).apply{setOnClickListener{lockSession(false)}})
                     idleHandler.removeCallbacks(idleCheck)
                     idleHandler.postDelayed(idleCheck,vault.remaining().coerceAtLeast(1))
@@ -511,15 +517,14 @@ class MainActivity: Activity() {
             }
         }
     }
-    private fun enterSession(email:String,restoreCache:Boolean=false){
+    private fun enterSession(email:String,cached:JSONObject?=null){
         userEmail=email;OsrNotifications.activate(this,email);reminderData=JSONObject()
         reminderFetchedAt=0L;reminderLoading=false;reminderError="";loggedIn=true
         lastSessionCheck=android.os.SystemClock.elapsedRealtime()
-        if(restoreCache)restoreDashboardCache()
+        if(cached!=null)restoreDashboardCache(cached)
         showHome();checkIdle()
     }
-    private fun restoreDashboardCache(){
-        val cached=vault.cachedDashboard()?:return
+    private fun restoreDashboardCache(cached:JSONObject){
         val sect=sections.firstOrNull{it.key==cached.optString("section")}?:return
         val parts=cached.optString("scope").split("/")
         if(parts.size!=3||parts[0]!=groupKey(sect))return
@@ -535,7 +540,7 @@ class MainActivity: Activity() {
     }
     private fun checkIdle(){
         idleHandler.removeCallbacks(idleCheck)
-        if(!loggedIn&&!restoring&&!awaitingRetry)return
+        if(restoring||(!loggedIn&&!awaitingRetry))return
         val remaining=vault.remaining()
         if(remaining<=0){lockSession(true);return}
         if(activityResumed)idleHandler.postDelayed(idleCheck,remaining)
@@ -1241,7 +1246,7 @@ class MainActivity: Activity() {
         if(cachedReadOnly&&cachedScope==periodKey()&&dashboard.optJSONObject("tables")?.optJSONArray(active.key)!=null){
             rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=false
             renderDashboard();display();loadSection()
-        }else if(!cachedReadOnly&&cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;renderDashboard();display();persistDashboardCache(periodKey(),active.key,dashboard);refreshReminders()}else loadSection()
+        }else if(!cachedReadOnly&&cacheKey==periodKey()&&fullDashboard){rows=jsonRows(dashboard.optJSONObject("tables")?.optJSONArray(active.key));loading=false;loadError=false;add.isEnabled=true;cachedScope=cacheKey;renderDashboard();display();persistDashboardCache(periodKey(),active.key,dashboard);refreshReminders()}else loadSection()
     }
     private fun refreshReminders(force:Boolean=false){
         if(!loggedIn||isDestroyed||reminderLoading)return
@@ -1389,26 +1394,45 @@ class MainActivity: Activity() {
     private fun loadSection(){
         if(!loggedIn||!ready)return
         val generation=++requestGeneration;val section=active;val group=groupKey();val yr=periodYear();val mm=monthValues[chosenMonth.coerceIn(0,11)];val isMonthly=monthly;val key=periodKey()
-        val keep=cachedReadOnly&&cachedScope==key&&dashboard.optJSONObject("tables")?.optJSONArray(section.key)!=null
-        loading=true;loadError=false
-        if(!keep){
-            cachedReadOnly=false;cachedScope="";fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
-            grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
-        }else showCacheNotice(true)
-        display();progress.visibility=View.VISIBLE;add.isEnabled=false
+        val keep=beginDashboardRefresh(key,section.key)
         executor.execute{
             try{
-                val data=try{api.dashboard(group,yr,isMonthly,mm)}catch(e:Exception){
+                val data=try{dashboardRequest(group,yr,isMonthly,mm)}catch(e:Exception){
                     if(e.message!="Native API not deployed yet.")throw e
                     JSONObject().put("legacy",true).put("tables",JSONObject().put(section.key,JSONArray(api.list(section))))
                 }
                 runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){
-                    dashboard=data;cachedReadOnly=false;cachedScope="";fullDashboard=!data.optBoolean("legacy");if(fullDashboard){cacheKey=key;persistDashboardCache(key,section.key,data)}
-                    rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section.key));loading=false;finishPullRefresh();progress.visibility=View.GONE;add.isEnabled=true
-                    renderDashboard();display();refreshReminders()
+                    applyDashboardRefresh(key,section.key,data)
+                    persistDashboardCache(key,section.key,data);refreshReminders()
                 }}
-            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;if(keep)showCacheNotice(false);display();fail(e)}}}
+            }catch(e:Exception){runOnUiThread{if(loggedIn&&generation==requestGeneration&&!isDestroyed){finishDashboardFailure(keep);fail(e)}}}
         }
+    }
+    private fun beginDashboardRefresh(key:String,section:String):Boolean{
+        // cacheKey is invalidated by explicit Refresh; cachedScope records what is actually rendered.
+        val selected=dashboard.optJSONObject("tables")?.optJSONArray(section)
+        val keep=loggedIn&&fullDashboard&&cachedScope==key&&selected!=null
+        loading=true;loadError=false
+        if(!keep){
+            cachedReadOnly=false;cachedScope="";cachedSaved=0L;fullDashboard=false;dashboard=JSONObject();cacheKey="";rows=emptyList();page=0;analyticsPage=0
+            grid.removeAllViews();chartsBox.removeAllViews();analyticsBox.removeAllViews();alertsBox.removeAllViews();dashboardNotice.visibility=View.GONE
+        }else{
+            cachedReadOnly=true;rows=jsonRows(selected);showCacheNotice(true)
+        }
+        display();progress.visibility=View.VISIBLE;add.isEnabled=false;refresh.isEnabled=false
+        return keep
+    }
+    private fun applyDashboardRefresh(key:String,section:String,data:JSONObject){
+        dashboard=data;cachedReadOnly=false;fullDashboard=!data.optBoolean("legacy")
+        cachedScope=if(fullDashboard)key else "";cachedSaved=System.currentTimeMillis()
+        if(fullDashboard)cacheKey=key else cacheKey=""
+        rows=jsonRows(data.optJSONObject("tables")?.optJSONArray(section));loading=false;loadError=false
+        finishPullRefresh();progress.visibility=View.GONE;add.isEnabled=true;refresh.isEnabled=true
+        renderDashboard();display()
+    }
+    private fun finishDashboardFailure(keep:Boolean){
+        loading=false;loadError=true;finishPullRefresh();progress.visibility=View.GONE;refresh.isEnabled=true
+        if(keep)showCacheNotice(false);display()
     }
     private fun withinPeriod(obj:JSONObject):Boolean {
         if(fullDashboard||active.date.isEmpty())return true
@@ -1422,10 +1446,10 @@ class MainActivity: Activity() {
     private fun inStock(o:JSONObject)=delivered(o)&&o.optDouble("sell",0.0)==0.0&&o.optDouble("cash_received",0.0)==0.0
     private fun cashPendingFilter(o:JSONObject)=OsrCashPendingFilter.matches(o.opt("cash_pending_filter") as? Boolean,o.opt("is_delivered"),value(o,"to_supply"),o.optDouble("sell",0.0),o.optDouble("cash_received",0.0))
     private fun persistDashboardCache(scope:String,section:String,data:JSONObject){
-        executor.execute{vault.cacheDashboard(scope,section,data)}
+        if(data.optBoolean("ok"))executor.execute{vault.cacheDashboard(scope,section,data)}
     }
     private fun showCacheNotice(refreshing:Boolean){
-        dashboardNotice.text="Saved read-only snapshot · "+SimpleDateFormat("dd MMM, HH:mm",Locale.US).format(Date(cachedSaved))+(if(refreshing)" · Refreshing…" else " · Refresh failed. Tap Refresh.")
+        dashboardNotice.text="Read-only snapshot · "+(if(cachedSaved>0)SimpleDateFormat("dd MMM, HH:mm",Locale.US).format(Date(cachedSaved)) else "Last loaded data")+(if(refreshing)" · Refreshing…" else " · Refresh failed. Tap Refresh.")
         dashboardNotice.visibility=View.VISIBLE
     }
     private fun renderDashboard(){
@@ -1740,7 +1764,7 @@ class MainActivity: Activity() {
     // The dashboard snapshot already contains authorized file links and actual filenames.
     // Do not request a separate record or read Drive again when opening the list.
     private fun openRecordAttachments(section:Section,record:JSONObject,summary:JSONArray?){
-        if(!loggedIn||isDestroyed)return
+        if(!loggedIn||isDestroyed||cachedReadOnly||loading||loadError)return
         val context=when(section.key){
             "orders"->value(record,"order_number").takeIf{it.isNotBlank()}?.let{"Order #"+it}
             "bill_payments"->value(record,"transaction_id").takeIf{it.isNotBlank()}?.let{"Payment · "+it}
@@ -1997,7 +2021,7 @@ class MainActivity: Activity() {
                 val v=displayedCell(obj,c)
                 val color=when{fileCol->gold;c.k=="profit_loss"&&obj.optDouble(c.k,0.0)<0->red;c.k=="profit_loss"->green;c.k=="is_delivered"->if(delivered(obj))green else amber;c.k=="status"||c.k=="redeem_status"->if(v.equals("Active",true)||v.equals("Available",true))green else muted;else->ink}
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
-                if(fileCol&&arr!=null&&arr.length()>0){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
+                if(fileCol&&arr!=null&&arr.length()>0&&!cachedReadOnly&&!loading&&!loadError){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{showCellDetail(c.t,v,sectionTitle())}
                 tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
@@ -2025,7 +2049,7 @@ class MainActivity: Activity() {
         setOnClickListener{action()}
     }
     private fun openForm(key:String?,copyFrom:String?=null){
-        if(!loggedIn||!add.isEnabled||cachedReadOnly)return
+        if(!loggedIn||!add.isEnabled||cachedReadOnly||loading||loadError)return
         val section=active;val gen=requestGeneration
         val copying=copyFrom!=null
         if(copying&&(key!=null||section.key !in setOf("orders","gift_cards")||copyFrom.isNullOrBlank()))return
