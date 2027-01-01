@@ -282,8 +282,8 @@ class MainActivity: Activity() {
     private lateinit var api:OsrApi
     // Request boundary; production always uses the authenticated API.
     private var dashboardRequest:(String,Int,Boolean,Int)->JSONObject={g,y,m,mo->api.dashboard(g,y,m,mo)}
-    private var cashReceiptRequest:()->JSONObject={api.cashReceipts()}
-    private var cashReceiptSubmit:(OsrCashReceipt.Submission)->JSONObject={api.submitCashReceipt(it)}
+    private var cashReceiptRequest:(OsrApi)->JSONObject={source->source.cashReceipts()}
+    private var cashReceiptSubmit:(OsrApi,OsrCashReceipt.Submission)->JSONObject={source,receipt->source.submitCashReceipt(receipt)}
     private var openingCashReceipt=false
 
     private lateinit var vault:OsrSessionVault
@@ -2092,7 +2092,7 @@ class MainActivity: Activity() {
         val source=api;val generation=requestGeneration
         openingCashReceipt=true;progress.visibility=View.VISIBLE;add.isEnabled=false
         executor.execute{
-            val result=runCatching{cashReceiptRequest()}
+            val result=runCatching{cashReceiptRequest(source)}
             runOnUiThread{
                 openingCashReceipt=false
                 if(!isDestroyed&&loggedIn&&api===source&&requestGeneration==generation&&active.key=="orders"){
@@ -2125,7 +2125,7 @@ class MainActivity: Activity() {
             filters=arrayOf(android.text.InputFilter.LengthFilter(18));textSize=controlSize(14f);typeface=uiFont()
             setTextColor(ink);setHintTextColor(muted);background=fieldBackground();setPadding(dp(12),dp(8),dp(12),dp(8));minHeight=dp(48)
         }
-        box.addView(amount,LinearLayout.LayoutParams(-1,-2))
+        box.addView(amount,LinearLayout.LayoutParams(-1,-2));trackInput(amount)
         heading("Tag (optional)")
         val tag=chooser(listOf("No tag")+OsrCashReceipt.tags,"Cash receipt tag")
         box.addView(tag,LinearLayout.LayoutParams(-1,dp(56)))
@@ -2208,7 +2208,7 @@ class MainActivity: Activity() {
             sent=receipt;error.visibility=View.GONE
             busy(true);showFormBlocker(dialog,"UPDATING CASH...","Please wait while we record the receipt")
             executor.execute{
-                val result=runCatching{cashReceiptSubmit(receipt)}
+                val result=runCatching{cashReceiptSubmit(source,receipt)}
                 runOnUiThread{
                     if(!isDestroyed&&loggedIn&&api===source&&dialog.isShowing){
                         busy(false)

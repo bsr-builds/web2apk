@@ -229,8 +229,8 @@ class OsrCashPendingCardInteractionTest {
         set(a,"fullDashboard",true);set(a,"cacheKey",call(a,"periodKey"));set(a,"dashboard",dashboard())
         var requests=0;var refreshed=0
         val submitted=mutableListOf<OsrCashReceipt.Submission>()
-        set(a,"cashReceiptRequest",{requests++;receiptFixture()})
-        set(a,"cashReceiptSubmit",{receipt:OsrCashReceipt.Submission->
+        set(a,"cashReceiptRequest",{_:Any->requests++;receiptFixture()})
+        set(a,"cashReceiptSubmit",{_:Any,receipt:OsrCashReceipt.Submission->
             submitted.add(receipt)
             if(submitted.size==1)throw java.io.IOException("Synthetic response lost")
             JSONObject().put("ok",true).put("updated",JSONArray().put("FAKE"))
