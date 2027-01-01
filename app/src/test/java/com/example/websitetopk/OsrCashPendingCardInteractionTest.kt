@@ -1,5 +1,9 @@
 package com.example.websitetopk
 
+import android.app.Dialog
+import android.widget.Spinner
+import org.robolectric.shadows.ShadowDialog
+import java.math.BigDecimal
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -189,5 +193,78 @@ class OsrCashPendingCardInteractionTest {
         assertEquals("••••3456",item.getString("order_number"))
         assertEquals(10,item.getInt("purchase"));assertTrue(item.getBoolean("cash_pending_filter"))
         for(k in listOf("card_number","account_number","memo","files"))assertFalse(item.has(k))
+    }
+    private fun desc(v:View,label:String)=find(v){it.contentDescription?.toString()==label}!!
+    private fun receiptFixture()=JSONObject().put("ok",true)
+        .put("suppliers",JSONArray().put(JSONObject().put("name","Synthetic Supplier").put("pending_cash","100.00").put("order_count",2).put("latest_date","2024-04-02")))
+        .put("bank_accounts",JSONArray().put(JSONObject().put("label","Demo Bank - Demo Holder (••••1234)").put("value","Demo Bank 1234"))
+            .put(JSONObject().put("label","Test 1234567890123456").put("value","Unsafe 1234567890123456")))
+        .put("credit_cards",JSONArray().put(JSONObject().put("label","Demo Credit (••••9876)").put("value","Demo Credit 9876")))
+    private fun dashboard()=JSONObject().put("ok",true).put("metrics",JSONArray().put(JSONObject().put("label","Cash Pending").put("value",100).put("kind","money").put("filter","cash")))
+        .put("tables",JSONObject().put("orders",JSONArray().put(JSONObject().put("order_number","FAKE").put("order_date","2026-12-10").put("platform","Synthetic").put("sell",100).put("cash_received",0).put("to_supply","Synthetic Supplier").put("is_delivered",1).put("cash_pending_filter",true))))
+    @Test fun modelRejectsSurplusUnknownDateAndUnmaskedOptions(){
+        val data=OsrCashReceipt.options(receiptFixture())
+        assertEquals(1,data.banks.size)
+        assertEquals(1,data.cards.size)
+        val supplier=data.suppliers.single()
+        val receipt=OsrCashReceipt.submission(supplier,"25.50","2024-04-03","2024-04-03","UPI",data.banks.single())
+        assertEquals(BigDecimal("25.50"),receipt.amount)
+        assertEquals("UPI | Demo Bank 1234",receipt.tag)
+        assertEquals(receipt.requestId,receipt.toJson().getString("request_id"))
+        for(amount in listOf("100.01","0","-1","NaN","1.001"))assertThrows(IllegalArgumentException::class.java){
+            OsrCashReceipt.submission(supplier,amount,"2024-04-03","2024-04-03","Cash",null)
+        }
+        assertThrows(IllegalArgumentException::class.java){OsrCashReceipt.submission(supplier,"1","2024-02-30","2024-04-03","Cash",null)}
+        assertThrows(IllegalArgumentException::class.java){OsrCashReceipt.submission(supplier,"1","2024-04-04","2024-04-03","CC Bill",data.cards.single())}
+        assertThrows(IllegalArgumentException::class.java){OsrCashReceipt.submission(supplier,"1","2024-04-03","2024-04-03","CC Bill",null)}
+        val history=JSONObject().put("cash_received",20).put("cash_in_as_date",JSONArray().put("2024-03-15").put("2024-04-02"))
+        assertTrue(OsrCashReceipt.preservesHistory(history,"20.00","2024-04-02"))
+        assertFalse(OsrCashReceipt.preservesHistory(history,"21","2024-04-02"))
+        assertFalse(OsrCashReceipt.preservesHistory(history,"20","2024-04-03"))
+    }
+    @Test fun pencilOpensReceiptModalRetriesSameRequestAndRefreshes(){
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        val a=controller.get();drain(a)
+        set(a,"activityResumed",false);set(a,"loggedIn",true);set(a,"reminderFetchedAt",System.currentTimeMillis())
+        set(a,"fullDashboard",true);set(a,"cacheKey",call(a,"periodKey"));set(a,"dashboard",dashboard())
+        var requests=0;var refreshed=0
+        val submitted=mutableListOf<OsrCashReceipt.Submission>()
+        set(a,"cashReceiptRequest",{requests++;receiptFixture()})
+        set(a,"cashReceiptSubmit",{receipt:OsrCashReceipt.Submission->
+            submitted.add(receipt)
+            if(submitted.size==1)throw java.io.IOException("Synthetic response lost")
+            JSONObject().put("ok",true).put("updated",JSONArray().put("FAKE"))
+        })
+        set(a,"dashboardRequest",{_:String,_:Int,_:Boolean,_:Int->refreshed++;dashboard()})
+        try{
+            call(a,"showHome")
+            val root=get(a,"root") as View
+            val cash=find(root){it.contentDescription?.toString()?.startsWith("Cash Pending,")==true}!!
+            assertTrue(cash.performClick());assertEquals("cash",get(a,"statusFilter"))
+            val edit=desc(root,"Edit Cash Pending")
+            assertTrue(edit.performClick());drain(a)
+            assertEquals(1,requests)
+            val form=ShadowDialog.getLatestDialog() as Dialog
+            assertTrue(form.isShowing)
+            val content=form.window!!.decorView
+            val supplier=desc(content,"Cash supplier") as Spinner
+            supplier.setSelection(1)
+            val amount=desc(content,"Cash received amount") as EditText
+            amount.setText("25.50")
+            val tag=desc(content,"Cash receipt tag") as Spinner
+            tag.setSelection(2) // UPI, after optional empty entry.
+            shadowOf(Looper.getMainLooper()).idle()
+            val bank=desc(content,"Cash receipt bank account") as Spinner
+            bank.setSelection(1)
+            shadowOf(Looper.getMainLooper()).idle()
+            val save=desc(content,"Update Cash")
+            assertTrue(save.performClick());save.performClick();drain(a)
+            assertEquals(1,submitted.size);assertEquals("UPI | Demo Bank 1234",submitted.single().tag)
+            assertFalse(amount.isEnabled);assertTrue(form.isShowing)
+            assertTrue(save.performClick());drain(a);drain(a)
+            assertEquals(2,submitted.size);assertEquals(submitted[0],submitted[1])
+            assertFalse(form.isShowing);assertTrue(refreshed>=1)
+            assertEquals("cash",get(a,"statusFilter"))
+        }finally{set(a,"loggedIn",false);controller.pause().stop().destroy()}
     }
 }

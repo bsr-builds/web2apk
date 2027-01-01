@@ -157,6 +157,17 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
         return read(open("/api/native/v1/dashboard/"+group+query,"GET"))
     }
     fun detail(section:Section,key:String)=read(open("/api/native/v1/records/"+section.key+"/detail?key="+enc(key),"GET")).getJSONObject("record")
+    fun cashReceipts():JSONObject=read(open("/api/native/v1/cash-receipts","GET"))
+    fun submitCashReceipt(receipt:OsrCashReceipt.Submission):JSONObject{
+        vault.invalidateDashboard()
+        val c=open("/api/native/v1/cash-receipts","POST")
+        try{
+            val data=receipt.toJson().toString().toByteArray(Charsets.UTF_8)
+            c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(data.size)
+            c.outputStream.use{it.write(data)}
+            return read(c)
+        }finally{c.disconnect()}
+    }
     fun reminders():JSONObject=read(open("/api/native/v1/alerts","GET"))
     fun setTelegramAlerts(enabled:Boolean):JSONObject{
         val c=open("/api/native/v1/alerts/telegram","POST")
@@ -271,6 +282,10 @@ class MainActivity: Activity() {
     private lateinit var api:OsrApi
     // Request boundary; production always uses the authenticated API.
     private var dashboardRequest:(String,Int,Boolean,Int)->JSONObject={g,y,m,mo->api.dashboard(g,y,m,mo)}
+    private var cashReceiptRequest:()->JSONObject={api.cashReceipts()}
+    private var cashReceiptSubmit:(OsrCashReceipt.Submission)->JSONObject={api.submitCashReceipt(it)}
+    private var openingCashReceipt=false
+
     private lateinit var vault:OsrSessionVault
     private val idleHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private val idleCheck=Runnable{checkIdle()}
@@ -1566,6 +1581,10 @@ class MainActivity: Activity() {
                 if(active.key=="orders"&&filter=="cash"){
                     card.isFocusable=true;card.isClickable=true;card.contentDescription="Cash Pending, $value. Show matching orders."
                     card.setOnClickListener{showCashPendingOrders()}
+                    if(m.optDouble("value",0.0)>0){
+                        card.addView(recordActionIcon("edit","Edit Cash Pending",!cachedReadOnly&&!loading&&!loadError,17){openCashReceipt()},LinearLayout.LayoutParams(dp(40),dp(40)))
+                    }
+
                 }else if(active.key=="orders"&&filter=="all"){
                     card.isFocusable=true;card.isClickable=true;card.contentDescription="Total Orders, $value. Show all orders."
                     card.setOnClickListener{showAllOrders()}
@@ -2068,6 +2087,159 @@ class MainActivity: Activity() {
         statusFilter="";tableFilters.remove("orders");page=0;search.setText("");display()
         scrollToOrders("Showing all orders")
     }
+    private fun openCashReceipt(){
+        if(!loggedIn||!ready||active.key!="orders"||cachedReadOnly||loading||loadError||openingCashReceipt)return
+        val source=api;val generation=requestGeneration
+        openingCashReceipt=true;progress.visibility=View.VISIBLE;add.isEnabled=false
+        executor.execute{
+            val result=runCatching{cashReceiptRequest()}
+            runOnUiThread{
+                openingCashReceipt=false
+                if(!isDestroyed&&loggedIn&&api===source&&requestGeneration==generation&&active.key=="orders"){
+                    progress.visibility=View.GONE;add.isEnabled=true
+                    result.fold(onSuccess={data->
+                        val options=OsrCashReceipt.options(data)
+                        if(options.suppliers.isEmpty())toast("No suppliers with pending cash.") else cashReceiptForm(options)
+                    },onFailure={error->fail(error as? Exception ?: Exception("Could not load Cash Pending."))})
+                }
+            }
+        }
+    }
+    private fun cashReceiptForm(options:OsrCashReceipt.Options){
+        if(!loggedIn||isDestroyed)return
+        val source=api
+        val dialog=android.app.Dialog(this,if(appearance.dark)R.style.Theme_WebsiteToAPK_Dark_Form else R.style.Theme_WebsiteToAPK_Form)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val box=column().apply{setPadding(dp(16),dp(10),dp(16),dp(18));isFocusableInTouchMode=true}
+        fun heading(title:String){box.addView(txt(title,13f,muted,true).apply{setPadding(0,dp(8),0,dp(5))})}
+        fun chooser(items:List<String>,description:String)=spinner(items,0,multiline=true).apply{contentDescription=description}
+        heading("Select Supplier with Pending Cash *")
+        val supplier=chooser(listOf("Choose a supplier")+options.suppliers.map{it.name},"Cash supplier")
+        box.addView(supplier,LinearLayout.LayoutParams(-1,dp(60)))
+        val info=txt("",13f,muted,true).apply{contentDescription="Supplier pending cash and order count";setPadding(0,dp(8),0,dp(8));visibility=View.GONE}
+        box.addView(info)
+        heading("Cash Received Amount (₹) *")
+        val amount=EditText(this).apply{
+            contentDescription="Cash received amount";hint="0.00";setSingleLine(true)
+            inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            filters=arrayOf(android.text.InputFilter.LengthFilter(18));textSize=controlSize(14f);typeface=uiFont()
+            setTextColor(ink);setHintTextColor(muted);background=fieldBackground();setPadding(dp(12),dp(8),dp(12),dp(8));minHeight=dp(48)
+        }
+        box.addView(amount,LinearLayout.LayoutParams(-1,-2))
+        heading("Tag (optional)")
+        val tag=chooser(listOf("No tag")+OsrCashReceipt.tags,"Cash receipt tag")
+        box.addView(tag,LinearLayout.LayoutParams(-1,dp(56)))
+        val destination=column().apply{visibility=View.GONE}
+        val destinationLabel=txt("",13f,muted,true).apply{setPadding(0,dp(7),0,dp(5))}
+        destination.addView(destinationLabel)
+        val bank=chooser(listOf("Choose a bank account")+options.banks.map{it.label},"Cash receipt bank account")
+        val credit=chooser(listOf("Choose a credit card")+options.cards.map{it.label},"Cash receipt credit card")
+        destination.addView(bank,LinearLayout.LayoutParams(-1,dp(64)));destination.addView(credit,LinearLayout.LayoutParams(-1,dp(64)))
+        box.addView(destination)
+        heading("Cash Received Date *")
+        var iso=dateToday()
+        val date=button(displayDateText(iso),false).apply{contentDescription="Cash received date";gravity=Gravity.START or Gravity.CENTER_VERTICAL;setTextColor(ink);background=fieldBackground();withIcon("calendar",gold,17)}
+        box.addView(date,LinearLayout.LayoutParams(-1,dp(48)))
+        fun setDate(value:String){iso=value;date.text=displayDateText(value)}
+        date.setOnClickListener{
+            val cal=Calendar.getInstance()
+            runCatching{cal.time=SimpleDateFormat("yyyy-MM-dd",Locale.US).parse(iso)!!}
+            val picker=android.app.DatePickerDialog(this,{_,y,m,d->setDate(String.format(Locale.US,"%04d-%02d-%02d",y,m+1,d))},cal.get(Calendar.YEAR),cal.get(Calendar.MONTH),cal.get(Calendar.DAY_OF_MONTH))
+            picker.datePicker.maxDate=System.currentTimeMillis();picker.show();trackSessionDialog(picker)
+        }
+        fun selectedSupplier()=options.suppliers.getOrNull(supplier.selectedItemPosition-1)
+        fun selectedTag()=OsrCashReceipt.tags.getOrNull(tag.selectedItemPosition-1).orEmpty()
+        supplier.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                val selected=selectedSupplier()
+                info.visibility=if(selected==null)View.GONE else View.VISIBLE
+                if(selected!=null)info.text="Pending Cash: "+money(selected.pending.toDouble())+"\nOrders Count: "+selected.count
+                setDate(selected?.latestDate?.takeIf{it<=dateToday()}?:dateToday())
+            }
+            override fun onNothingSelected(parent:AdapterView<*>?){info.visibility=View.GONE}
+        }
+        fun updateTag(){
+            val kind=OsrCashReceipt.destination(selectedTag())
+            destination.visibility=if(kind==OsrCashReceipt.Destination.NONE)View.GONE else View.VISIBLE
+            bank.visibility=if(kind==OsrCashReceipt.Destination.BANK)View.VISIBLE else View.GONE
+            credit.visibility=if(kind==OsrCashReceipt.Destination.CREDIT)View.VISIBLE else View.GONE
+            destinationLabel.text=if(kind==OsrCashReceipt.Destination.CREDIT)"Credit Card *" else "Bank Account *"
+            bank.setSelection(0);credit.setSelection(0)
+        }
+        tag.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){updateTag()}
+            override fun onNothingSelected(parent:AdapterView<*>?){updateTag()}
+        }
+        updateTag()
+        val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
+        var submitting=false
+        var sent:OsrCashReceipt.Submission?=null
+        var confirmed=false
+        val close=button("×",false).apply{contentDescription="Close Cash Pending form";setTextColor(white);background=rounded(Color.TRANSPARENT,6);setOnClickListener{dialog.dismiss()}}
+        val hd=sectionHeader("EDIT CASH ANALYTICS","edit");hd.addView(close,LinearLayout.LayoutParams(dp(36),dp(36)));shell.addView(hd)
+        val scroll=ScrollView(this).apply{isFillViewport=false;addView(box)}
+        shell.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val divider=View(this).apply{setBackgroundColor(border)};shell.addView(divider,LinearLayout.LayoutParams(-1,dp(1)))
+        val footer=row().apply{setPadding(dp(12),dp(9),dp(12),dp(9))}
+        val cancel=button("Cancel",false).apply{background=fieldBackground();setTextColor(muted);setOnClickListener{dialog.dismiss()}}
+        val save=button("Update Cash").apply{contentDescription="Update Cash";background=rounded(0xff187d89.toInt(),8);withIcon("save",white,16)}
+        footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f));footer.addView(cancel,LinearLayout.LayoutParams(-2,dp(44)).apply{rightMargin=dp(6)})
+        footer.addView(save,LinearLayout.LayoutParams(-2,dp(44)));shell.addView(footer)
+        val error=txt("",12f,red).apply{visibility=View.GONE;setPadding(0,dp(8),0,0)}
+        box.addView(error)
+        val controls=listOf<View>(supplier,amount,tag,bank,credit,date)
+        fun busy(on:Boolean){
+            submitting=on;save.isEnabled=!on;cancel.isEnabled=!on;close.isEnabled=!on
+            controls.forEach{it.isEnabled=!on&&sent==null}
+            dialog.setCancelable(!on);dialog.setCanceledOnTouchOutside(!on)
+            if(!on)hideFormBlocker()
+        }
+        save.setOnClickListener{
+            if(submitting||!loggedIn||api!==source||!dialog.isShowing)return@setOnClickListener
+            val receipt=sent?:try{
+                val selected=selectedSupplier()?:throw IllegalArgumentException("Choose a supplier.")
+                val dest=when(OsrCashReceipt.destination(selectedTag())){
+                    OsrCashReceipt.Destination.BANK->options.banks.getOrNull(bank.selectedItemPosition-1)
+                    OsrCashReceipt.Destination.CREDIT->options.cards.getOrNull(credit.selectedItemPosition-1)
+                    else->null
+                }
+                OsrCashReceipt.submission(selected,amount.text.toString(),iso,dateToday(),selectedTag(),dest)
+            }catch(e:IllegalArgumentException){toast(e.message?:"Check receipt details.");return@setOnClickListener}
+            sent=receipt;error.visibility=View.GONE
+            busy(true);showFormBlocker(dialog,"UPDATING CASH...","Please wait while we record the receipt")
+            executor.execute{
+                val result=runCatching{cashReceiptSubmit(receipt)}
+                runOnUiThread{
+                    if(!isDestroyed&&loggedIn&&api===source&&dialog.isShowing){
+                        busy(false)
+                        result.fold(onSuccess={answer->
+                            if(!answer.optBoolean("ok")){
+                                error.text="Receipt not confirmed. Retry the same payment, or close and refresh before a new payment.";error.visibility=View.VISIBLE;save.text="Retry same payment"
+                            }else{
+                                confirmed=true;dialog.dismiss();toast("Cash updated successfully");loadSection();refreshReminders(force=true)
+                            }
+                        },onFailure={err->
+                            if(err is SessionExpired){dialog.dismiss();fail(err)}
+                            else{
+                                error.text="Receipt not confirmed. Retry the same payment, or close and refresh before a new payment.";error.visibility=View.VISIBLE
+                                save.text="Retry same payment"
+                                toast(err.message?:"Unable to confirm receipt.")
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val overlay=FrameLayout(this).apply{isClickable=true;setOnClickListener{if(!submitting)dialog.dismiss()}}
+        shell.isClickable=true;shell.alpha=0f;overlay.addView(shell,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
+        val viewport=OsrFormViewport(this,dialog,overlay,shell,scroll,box,hd,divider,footer)
+        dialog.setOnDismissListener{
+            viewport.close()
+            if(sent!=null&&!confirmed&&!isDestroyed&&loggedIn&&api===source){loadSection();toast("Refreshing before another payment. Check the receipt history.")}
+        }
+        dialog.setContentView(overlay);viewport.prepareWindow();box.requestFocus()
+        dialog.show();trackSessionDialog(dialog);viewport.attach()
+    }
     private fun showCashPendingOrders(){
         if(!loggedIn||!ready||(!cachedReadOnly&&(loading||loadError))||active.key!="orders")return
         // Website retains global text search and sort, replacing prior custom filters.
@@ -2283,6 +2455,7 @@ class MainActivity: Activity() {
         var submitting=false
         var merging=false
         val order=section.key=="orders"
+        val lockedCash=order&&key!=null&&(record.optBoolean("cash_receipt_history_locked")||(record.optJSONArray("cash_in_as_date")?.length()?:0)>1)
         val moneyFields=setOf("purchase","sell","spent","cash_received","deposit_amount","payment_amount","balance","remaining_balance","card_limit")
         val dateFields=setOf("order_date","order_delivered","stock_out_as_date","cash_in_as_date","deposit_date","payment_date","expiry_date")
         val required=when(section.key){
@@ -2630,7 +2803,7 @@ class MainActivity: Activity() {
         }
         if(order){
             fun numeric(f:String)=edits[f]?.text?.toString()?.let{IndianNumbers.raw(it)}?.trim()?.toDoubleOrNull()?.takeIf{it.isFinite()}?:0.0
-            fun conditional(f:String,on:Boolean){fieldBoxes[f]?.visibility=if(on)View.VISIBLE else View.GONE;if(on&&dateValues[f].isNullOrBlank())setDate(f,dateToday())}
+            fun conditional(f:String,on:Boolean){fieldBoxes[f]?.visibility=if(on)View.VISIBLE else View.GONE;if(on&&dateValues[f].isNullOrBlank()&&!(lockedCash&&f=="cash_in_as_date"))setDate(f,dateToday())}
             fun refresh(){
                 val sell=numeric("sell");val tpc=numeric("tpc").coerceAtLeast(0.0)
                 val amount=if(sell>0)sell-numeric("purchase")-tpc else 0.0
@@ -2643,6 +2816,11 @@ class MainActivity: Activity() {
                 override fun afterTextChanged(e:Editable?){}
             })
             refresh()
+            if(lockedCash){
+                edits["cash_received"]?.isEnabled=false
+                dateViews["cash_in_as_date"]?.isEnabled=false
+                fieldBoxes["cash_received"]?.addView(txt("Receipt history is preserved. Use Cash Analytics to edit cash receipts.",12f,muted))
+            }
         }
         val shell=column().apply{background=rounded(surface,14);clipToOutline=true}
         val objectName=when(section.key){"orders"->"Order";"gift_cards"->"Gift Card";"bank_accounts"->"Bank Account";"cash_deposits"->"Cash Deposit";"debit_cards"->"Debit Card";"credit_cards"->"Credit Card";else->"Bill Payment"}
@@ -2698,7 +2876,9 @@ class MainActivity: Activity() {
             if(order){
                 val sell=values["sell"]?.toDoubleOrNull()?:0.0;val cash=values["cash_received"]?.toDoubleOrNull()?:0.0
                 if(cash>sell){toast("Cash received cannot be greater than sell amount.");return@setOnClickListener}
-                if(key!=null&&(record.optJSONArray("cash_in_as_date")?.length()?:0)>1){toast("This order has multiple cash receipt dates. Edit it on the website to preserve the receipt history.");return@setOnClickListener}
+                if(lockedCash&&!OsrCashReceipt.preservesHistory(record,values["cash_received"].orEmpty(),values["cash_in_as_date"].orEmpty())){
+                    toast("Use Cash Analytics to edit the receipt history.");return@setOnClickListener
+                }
             }
             val payload=values.filterValues{it.isNotEmpty()}.toMutableMap()
             if(order&&!payload.containsKey("is_delivered"))payload["is_delivered"]="0"
