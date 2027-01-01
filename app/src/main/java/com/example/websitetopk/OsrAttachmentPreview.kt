@@ -228,7 +228,7 @@ internal class OsrAttachmentPreview(
         list.setSelectionFromTop(first,(offset*next/old).roundToInt())
     }
     /** Use content from the picker or an already-shared Drive file, never account cookies. */
-    fun show(name:String,local:Uri?=null,driveLink:String?=null,undoAction:(()->Unit)?=null,removeAction:(()->Unit)?=null,deleteAction:(()->Unit)?=null){
+    fun show(name:String,local:Uri?=null,driveLink:String?=null,undoAction:(()->Unit)?=null,removeAction:(()->Unit)?=null,deleteAction:(()->Unit)?=null,authenticatedSource:((File)->Unit)?=null){
         if(activity.isDestroyed||activity.isFinishing)return
         val dialog=Dialog(activity);activeDialog=dialog
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -301,7 +301,8 @@ internal class OsrAttachmentPreview(
                 val f=File.createTempFile("osr-preview-",".tmp",activity.cacheDir);file=f
                 if(local!=null){
                     copy(OsrAttachmentMerge.openUpload(activity,local),f)
-                }else publicDriveFile(requireNotNull(driveLink),f)
+                }else if(authenticatedSource!=null)authenticatedSource(f)
+                else publicDriveFile(requireNotNull(driveLink),f)
                 if(isPdf(f)){
                     fileIsPdf=true;contentExt="pdf";readyFile=true
                     val sizes=pdf(f){r->

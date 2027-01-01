@@ -194,15 +194,52 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
             return read(c).optString("message","Attachment deleted.")
         }finally{c.disconnect()}
     }
+    private fun uploadStatement(key:String,month:String,upload:Upload):String{
+        require(OsrCreditStatements.validMonth(month))
+        val c=open("/api/native/v1/records/credit_cards/statement-upload?key="+enc(key),"POST")
+        try{
+            val boundary="OSR"+UUID.randomUUID().toString().replace("-","")
+            val prefix=("--$boundary\r\nContent-Disposition: form-data; name=\"month_iso\"\r\n\r\n$month\r\n"+
+                "--$boundary\r\nContent-Disposition: form-data; name=\"statement_file\"; filename=\"${upload.filename}\"\r\nContent-Type: application/pdf\r\n\r\n").toByteArray(Charsets.UTF_8)
+            val suffix="\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+            c.doOutput=true;c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary)
+            c.setFixedLengthStreamingMode(prefix.size.toLong()+upload.bytes.size+suffix.size)
+            c.outputStream.buffered().use{out->out.write(prefix);out.write(upload.bytes);out.write(suffix)}
+            return read(c).optString("message","Statement uploaded.")
+        }finally{c.disconnect()}
+    }
+    fun downloadStatement(key:String,month:String,destination:java.io.File){
+        require(key.isNotBlank()&&OsrCreditStatements.validMonth(month))
+        val c=open("/api/native/v1/records/credit_cards/statement-file?key="+enc(key)+"&month="+enc(month),"GET")
+        try{
+            c.setRequestProperty("Accept","application/pdf")
+            val code=c.responseCode;cookie(c)
+            if(code==401||code==403){val hadSession=verified;forget();if(hadSession)expired(this);throw SessionExpired()}
+            require(code==200&&c.contentType?.substringBefore(';')?.trim()=="application/pdf"){"Statement unavailable. Refresh and try again."}
+            var count=0L
+            c.inputStream.use{input->destination.outputStream().use{out->
+                val buf=ByteArray(65536)
+                while(true){val n=input.read(buf);if(n<0)break;count+=n;require(count<=OsrAttachmentMerge.MAX_BYTES){"Statement exceeds 25 MB."};out.write(buf,0,n)}
+            }}
+            require(count>0){"Empty statement."}
+        }finally{c.disconnect()}
+    }
     fun mutate(section:Section,action:String,key:String?,fields:Map<String,String>,files:Map<String,List<Uri>>):String{
         // Validate all local attachments before opening the server write request.
         vault.invalidateDashboard()
-        val uploads=prepareUploads(files)
+        val uploads=prepareUploads(files.filterKeys{it!="statement_file"})
+        val statement=files["statement_file"]?.let{uris->
+            require(section.key=="credit_cards"&&action!="delete"&&uris.size==1){"Choose one statement PDF."}
+            prepareUploads(mapOf("statement_file" to uris)).single().also{u-> require(u.bytes.size>=5&&u.bytes.copyOfRange(0,5).contentEquals("%PDF-".toByteArray(Charsets.US_ASCII))){"Statement must be a PDF."} }
+        }
+        val month=fields["statement_month"].orEmpty()
+        require(statement==null||OsrCreditStatements.validMonth(month)){"Select a statement month."}
+        val cardFields=fields.filterKeys{it!="statement_month"}
         val c=open("/api/native/v1/records/"+section.key+"/"+action+(key?.let{"?key="+enc(it)}?:""),"POST")
         try{
             c.doOutput=true
             if(uploads.isEmpty()){
-                val data=fields.entries.joinToString("&"){enc(it.key)+"="+enc(it.value)}.toByteArray(Charsets.UTF_8)
+                val data=cardFields.entries.joinToString("&"){enc(it.key)+"="+enc(it.value)}.toByteArray(Charsets.UTF_8)
                 c.setRequestProperty("Content-Type","application/x-www-form-urlencoded");c.setFixedLengthStreamingMode(data.size)
                 c.outputStream.use{it.write(data)}
             }else{
@@ -210,7 +247,7 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
                 c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary);c.setChunkedStreamingMode(65536)
                 c.outputStream.buffered().use{out->
                     fun line(t:String){out.write(t.toByteArray(Charsets.UTF_8))}
-                    fields.forEach{(name,value)->line("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n")}
+                    cardFields.forEach{(name,value)->line("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n")}
                     uploads.forEach{upload->
                         line("--$boundary\r\nContent-Disposition: form-data; name=\"${upload.field}\"; filename=\"${upload.filename}\"\r\nContent-Type: ${upload.type}\r\n\r\n")
                         out.write(upload.bytes);line("\r\n")
@@ -218,7 +255,14 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
                     line("--$boundary--\r\n")
                 }
             }
-            return read(c).optString("message","Saved.")
+            val saved=read(c)
+            if(statement!=null){
+                val id=saved.optString("record_key").ifBlank{key.orEmpty()}
+                if(id.isBlank())return "Card saved. Statement not uploaded; open Edit to retry."
+                return try{"Card saved. "+uploadStatement(id,month,statement)}
+                catch(_:Exception){"Card saved. Statement upload not confirmed; refresh and check before retrying."}
+            }
+            return saved.optString("message","Saved.")
         }finally{c.disconnect()}
     }
 }
@@ -1222,7 +1266,7 @@ class MainActivity: Activity() {
         val dataHeader=sectionHeader(sectionTitle(),sectionIcon(),summary)
         tablePdfButton=tableExportIcon{
             if(!cachedReadOnly&&!loading&&!loadError){
-                val data=visibleRows.toList();val cols=columns().filter{monthly||it.k!="statement"}
+                val data=visibleRows.toList();val cols=columns().filter{monthly||it.k!="statement"||active.key=="credit_cards"}
                 chooseTablePdf(sectionTitle(),cols.map{it.t},data.size,{i,j->OsrTablePdfRules.privateValue(cols[j].k,displayedCell(data[i],cols[j]))},widths=cols.map{it.w})
             }
         }.apply{isEnabled=false}
@@ -1728,7 +1772,7 @@ class MainActivity: Activity() {
         "credit_cards"->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Card Holder",155),Col("card_type","Type"),Col("card_limit","Card Limit (₹)",130,true,true),Col("card_number","Card Number"),Col("statement_date","Stmt / Due",170),Col("total_payments","Total Payments",145,true,true),Col("payment_count","Payment Count",125),Col("status","Status"),Col("statement","Statement",135),Col("updated_at","Updated At",140))
         else->listOf(Col("bank_name","Bank Name",145),Col("holder_name","Holder",135),Col("card_number","Card #",115),Col("debit_by","Debit By",190),Col("transaction_id","Reference #",150),Col("app_name","App"),Col("order_id","Order ID",140),Col("payment_amount","Amount (₹)",130,true,true),Col("screenshots","Screenshots",130),Col("payment_date","Date",130,false,true))
     }
-    private fun previewAttachment(name:String,local:Uri?=null,link:String?=null,section:Section?=null,key:String?=null,onDeleted:(()->Unit)?=null){
+    private fun previewAttachment(name:String,local:Uri?=null,link:String?=null,section:Section?=null,key:String?=null,onDeleted:(()->Unit)?=null,statementMonth:String?=null){
         if(!loggedIn||isDestroyed)return
         activeAttachmentPreview?.close()
         val viewer=OsrAttachmentPreview(this,accent,uiFont(),::trackSessionDialog)
@@ -1736,7 +1780,9 @@ class MainActivity: Activity() {
         val remove:(()->Unit)?=if(local==null&&link!=null&&section!=null&&!key.isNullOrBlank()&&section.key in setOf("orders","bill_payments","bank_accounts","credit_cards")){
             {confirmDeleteAttachment(viewer,section,key,link,name,onDeleted)}
         }else null
-        viewer.show(name,local,link,deleteAction=remove)
+        val source=api
+        val download:((java.io.File)->Unit)?=if(section?.key=="credit_cards"&&!key.isNullOrBlank()&&statementMonth!=null&&OsrCreditStatements.validMonth(statementMonth)) { target->source.downloadStatement(key,statementMonth,target) } else null
+        viewer.show(name,local,link,deleteAction=remove,authenticatedSource=download)
     }
     private fun confirmDeleteAttachment(viewer:OsrAttachmentPreview,section:Section,key:String,link:String,name:String,onDeleted:(()->Unit)?){
         if(!loggedIn||isDestroyed||formBlocker!=null)return
@@ -1791,10 +1837,29 @@ class MainActivity: Activity() {
         val context=when(section.key){
             "orders"->value(record,"order_number").takeIf{it.isNotBlank()}?.let{"Order #"+it}
             "bill_payments"->value(record,"transaction_id").takeIf{it.isNotBlank()}?.let{"Payment · "+it}
-            "credit_cards"->"Credit card statement"
+            "credit_cards"->if(monthly)"Credit card statement · "+OsrCreditStatements.label(OsrCreditStatements.iso(periodYear(),monthValues[chosenMonth])) else "Credit card statements · FY "+periodYear()+"–"+(periodYear()+1)
             else->null
         }.orEmpty()
-        openLinks(summary,context,section,value(record,section.id))
+        if(section.key=="credit_cards"&&!monthly){
+            val id=value(record,section.id)
+            val entries=jsonRows(summary).filter{OsrCreditStatements.validMonth(it.optString("month"))&&OsrAttachmentPreview.isDriveLink(it.optString("link"))}.groupBy{it.optString("month")}
+            showTapDialog("Credit card statements","file",context){body,dialog->
+                selectableMonths().forEach{number->
+                    val iso=OsrCreditStatements.iso(periodYear(),number)
+                    val item=entries[iso]?.singleOrNull()
+                    val line=row().apply{background=fieldBackground();setPadding(dp(10),dp(5),dp(5),dp(5))}
+                    val detail=column()
+                    detail.addView(txt(OsrCreditStatements.label(iso),13f,ink,true))
+                    detail.addView(txt(if(item==null)"Not uploaded" else attachmentName(item,"Statement.pdf"),12f,muted))
+                    line.addView(detail,LinearLayout.LayoutParams(0,-2,1f))
+                    if(item!=null)line.addView(button("View",false).apply{
+                        contentDescription="View statement "+OsrCreditStatements.label(iso)
+                        setOnClickListener{dialog.dismiss();previewAttachment(attachmentName(item,"Statement.pdf"),link=item.optString("link"),section=section,key=id,statementMonth=iso)}
+                    },LinearLayout.LayoutParams(dp(76),dp(42)))
+                    body.addView(line,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(5)})
+                }
+            }
+        }else openLinks(summary,context,section,value(record,section.id))
     }
     /** A shared, themed tap-open modal. Short content stays compact; long content scrolls. */
     private fun openTableFilters(section:String,title:String,source:List<JSONObject>,onApply:()->Unit){
@@ -1970,11 +2035,11 @@ class MainActivity: Activity() {
                 rowCard.addView(badge,LinearLayout.LayoutParams(dp(44),dp(44)).apply{rightMargin=dp(9)})
                 val detail=column().apply{gravity=Gravity.CENTER_VERTICAL}
                 detail.addView(txt(name,12f,ink,true).apply{setLineSpacing(0f,1f);letterSpacing=0f;maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END})
-                space(detail,3);detail.addView(txt(type,11f,muted))
+                space(detail,3);detail.addView(txt(listOf(OsrCreditStatements.label(a.optString("month")),type).filter{it.isNotBlank()}.joinToString(" · "),11f,muted))
                 rowCard.addView(detail,LinearLayout.LayoutParams(0,-2,1f))
                 rowCard.addView(button("View",false).apply{
                     withIcon("eye",gold,15);contentDescription="View "+name
-                    setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"),section=section,key=key)}
+                    setOnClickListener{dialog.dismiss();previewAttachment(name,link=a.optString("link"),section=section,key=key,statementMonth=a.optString("month").takeIf{it.isNotBlank()})}
                 },LinearLayout.LayoutParams(dp(86),dp(42)).apply{leftMargin=dp(5)})
                 body.addView(rowCard,LinearLayout.LayoutParams(-1,-2).apply{if(i>0)topMargin=dp(8)})
             }
@@ -1989,6 +2054,7 @@ class MainActivity: Activity() {
         }
         val fileCol=c.k in listOf("files","screenshots","statement");val arr=if(fileCol)obj.optJSONArray(c.k) else null
         var v=if(fileCol)if(arr!=null&&arr.length()>0)arr.length().toString()+" file(s)" else "—" else value(obj,c.k)
+        if(active.key=="credit_cards"&&c.k=="statement")v=if(monthly){if((arr?.length()?:0)>0)"View statement" else "Not uploaded"} else "${arr?.length()?:0} / ${selectableMonths().size} months"
         if(c.k=="is_delivered")v=if(delivered(obj))"Delivered" else "Pending"
         if(!fullDashboard&&c.k=="card_number"&&v.isNotBlank())v="•••• "+v.takeLast(4)
         if(c.num&&v.isNotBlank())v=money(obj.optDouble(c.k,0.0))
@@ -2025,7 +2091,7 @@ class MainActivity: Activity() {
         val base=rows.filter{withinPeriod(it)}
         val extra=filterState(active.key)
         val q=search.text.toString().lowercase(Locale.ROOT)
-        val cols=columns().filter{monthly||it.k!="statement"};val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
+        val cols=columns().filter{monthly||it.k!="statement"||active.key=="credit_cards"};val sort=cols.firstOrNull{it.k==sortKey}?:cols.firstOrNull{it.k==active.date}
         var filtered=base.filter{extra.matches(active.key){key->value(it,key)}&&(q.isBlank()||it.toString().lowercase(Locale.ROOT).contains(q)||displayedDateFields.any{key->displayDateText(value(it,key)).lowercase(Locale.ROOT).contains(q)})&&when(statusFilter){
             "pending"->!delivered(it);"stock"->inStock(it);"cash"->cashPendingFilter(it)
             "available"->it.optDouble("remaining_balance",0.0)>0&& !value(it,"redeem_status").equals("Redeemed",true)
@@ -2042,7 +2108,7 @@ class MainActivity: Activity() {
         val heading=row().apply{setBackgroundColor(tableHeader)}
         for(c in cols){heading.addView(centered(c.t+if(c.sortable)if(sort?.k==c.k)if(sortDesc)" ▼" else " ▲" else " ↕" else "",12f,muted,true).apply{setPadding(dp(4),0,dp(4),0);if(c.sortable){isFocusable=true;setOnClickListener{sortDesc=if(sortKey==c.k)!sortDesc else true;sortKey=c.k;page=0;display()}}},LinearLayout.LayoutParams(dp(c.w),dp((40*appearance.scale.coerceAtLeast(1f)).roundToInt())))}
         val copyActions=active.key in setOf("orders","gift_cards")
-        val actionWidth=if(copyActions)112 else 94
+        val actionWidth=if(copyActions)112 else if(active.key=="credit_cards")60 else 94
         heading.addView(centered("Actions",12f,muted,true),LinearLayout.LayoutParams(dp(actionWidth),dp(40)));table.addView(heading)
         for((index,obj) in filtered.subList(first,last).withIndex()){
             val tr=row().apply{setBackgroundColor(if(index%2==0)surface else bg)}
@@ -2068,9 +2134,9 @@ class MainActivity: Activity() {
                     item.addView(secretText,LinearLayout.LayoutParams(-2,-1))
                     if(isRecord){
                         val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
-                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError){}.apply{
+                        val eye=recordActionIcon("eye","View "+label,!cachedReadOnly&&!loading&&!loadError,iconSize=15){}.apply{
                             setBackgroundColor(Color.TRANSPARENT)
-                            setPadding(0,0,if(closedText.isEmpty())0 else dp(26),0)
+                            setPadding(0,0,if(closedText.isEmpty())0 else dp(20),0)
                         }
                         eye.setOnClickListener{revealGiftSecret(key,field,secretText,eye,closedText)}
                         item.addView(eye,LinearLayout.LayoutParams(dp(48),dp(48)))
@@ -2079,7 +2145,7 @@ class MainActivity: Activity() {
                     continue
                 }
                 val cell=centered(v.ifBlank{"—"},13f,color).apply{setPadding(dp(7),dp(4),dp(7),dp(4));maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END}
-                if(fileCol&&arr!=null&&arr.length()>0&&!cachedReadOnly&&!loading&&!loadError){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
+                if(fileCol&&((arr!=null&&arr.length()>0)||(active.key=="credit_cards"&&c.k=="statement"&&!monthly))&&!cachedReadOnly&&!loading&&!loadError){cell.isFocusable=true;cell.setOnClickListener{openRecordAttachments(active,obj,arr)}}
                 else if(c.k in listOf("memo","imei_number","model_number"))cell.setOnClickListener{showCellDetail(c.t,v,sectionTitle())}
                 tr.addView(cell,LinearLayout.LayoutParams(dp(c.w),dp((54*appearance.scale.coerceAtLeast(1f)).roundToInt())))
             }
@@ -2089,10 +2155,12 @@ class MainActivity: Activity() {
                 val objectName=if(section.key=="orders")"Order" else "Gift Card"
                 actions.addView(recordActionIcon("copy","Copy $objectName to Add form",key.isNotBlank()&&!cachedReadOnly){openForm(null,copyFrom=key)},LinearLayout.LayoutParams(dp(48),dp(48)).apply{rightMargin=dp(4)})
                 actions.addView(recordActionIcon("edit","Edit $objectName",key.isNotBlank()&&!cachedReadOnly){openForm(key)},LinearLayout.LayoutParams(dp(48),dp(48)))
+            }else if(section.key=="credit_cards"){
+                actions.addView(recordActionIcon("edit","Edit Credit Card",key.isNotBlank()&&!cachedReadOnly&&!loading&&!loadError){openForm(key)},LinearLayout.LayoutParams(dp(48),dp(48)))
             }else{
                 actions.addView(button("Edit",false).apply{withIcon("edit",gold,14);isEnabled=key.isNotBlank()&&!cachedReadOnly;setOnClickListener{openForm(key)}},LinearLayout.LayoutParams(dp(82),dp(42)))
             }
-            tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(if(copyActions)54 else 48)))
+            tr.addView(actions,LinearLayout.LayoutParams(dp(actionWidth),dp(if(copyActions||section.key=="credit_cards")54 else 48)))
             table.addView(tr);table.addView(View(this).apply{setBackgroundColor(border)},LinearLayout.LayoutParams(-1,dp(1)))
         }
         if(filtered.isEmpty())table.addView(txt(if(loading&&!cachedReadOnly)"Loading records…" else if(loadError&&!cachedReadOnly)"Unable to load records. Tap Refresh." else if(active.key=="orders"&&statusFilter=="cash")"No matching cash pending orders" else "No matching records",14f,muted).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),0,0,0)},LinearLayout.LayoutParams(dp(300),dp(60)))
@@ -2119,11 +2187,11 @@ class MainActivity: Activity() {
         giftRevealTarget=cell
         val label=if(field=="voucher_number")"voucher number" else "voucher PIN"
         fun setEye(revealed:Boolean){
-            eye.setImageDrawable(icon(if(revealed)"eye_off" else "eye",gold,20))
+            eye.setImageDrawable(icon(if(revealed)"eye_off" else "eye",gold,15))
             eye.contentDescription=(if(revealed)"Hide " else "View ")+label
             if(android.os.Build.VERSION.SDK_INT>=26)eye.tooltipText=eye.contentDescription
         }
-        giftRevealReset={cell.text=closedText;cell.visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE;eye.setPadding(0,0,if(closedText.isEmpty())0 else dp(26),0);setEye(false)}
+        giftRevealReset={cell.text=closedText;cell.visibility=if(closedText.isEmpty())View.GONE else View.VISIBLE;eye.setPadding(0,0,if(closedText.isEmpty())0 else dp(20),0);setEye(false)}
         setEye(true)
         val uiGeneration=requestGeneration;val owner=userEmail;val source=api
         giftRevealPending=true
@@ -2145,7 +2213,7 @@ class MainActivity: Activity() {
                     else toast("Unable to view gift card details. Try again.")
                     return@runOnUiThread
                 }
-                cell.text=result.getOrNull().orEmpty().ifBlank{"—"};cell.visibility=View.VISIBLE;eye.setPadding(0,0,dp(26),0)
+                cell.text=result.getOrNull().orEmpty().ifBlank{"—"};cell.visibility=View.VISIBLE;eye.setPadding(0,0,dp(20),0)
             }
         }
     }
@@ -2172,8 +2240,8 @@ class MainActivity: Activity() {
         container.addView(toggle,LinearLayout.LayoutParams(dp(48),dp(48)))
         return container
     }
-    private fun recordActionIcon(name:String,description:String,enabled:Boolean,action:()->Unit)=ImageButton(this).apply{
-        setImageDrawable(icon(name,gold,20));scaleType=ImageView.ScaleType.CENTER_INSIDE
+    private fun recordActionIcon(name:String,description:String,enabled:Boolean,iconSize:Int=20,action:()->Unit)=ImageButton(this).apply{
+        setImageDrawable(icon(name,gold,iconSize));scaleType=ImageView.ScaleType.CENTER_INSIDE
         background=rounded(goldBg,6);contentDescription=description;isEnabled=enabled;isFocusable=true
         if(android.os.Build.VERSION.SDK_INT>=26)tooltipText=description
         setOnClickListener{action()}
@@ -2522,6 +2590,43 @@ class MainActivity: Activity() {
                 currency.addView(txt("₹",15f,muted,true).apply{setPadding(dp(12),0,0,0)})
                 currency.addView(edit,LinearLayout.LayoutParams(0,-2,1f));parent.addView(currency)
             }else parent.addView(edit,LinearLayout.LayoutParams(-1,-2))
+        }
+        if(section.key=="credit_cards"&&monthly){
+            val month=OsrCreditStatements.iso(periodYear(),monthValues[chosenMonth.coerceIn(0,11)])
+            val statementPanel=column().apply{setPadding(0,dp(5),0,dp(5))}
+            statementPanel.addView(txt("Upload Statement · "+OsrCreditStatements.label(month),13f,muted,true))
+            space(statementPanel,5)
+            val existing=jsonRows(record.optJSONArray("statements")).firstOrNull{it.optString("month")==month&&OsrAttachmentPreview.isDriveLink(it.optString("link"))}
+            val picker=row().apply{background=fieldBackground();setPadding(dp(4),dp(3),dp(6),dp(3))}
+            val selected=txt(if(existing==null)"No PDF chosen" else "Statement uploaded",12f,muted).apply{setPadding(dp(8),0,0,0)}
+            val pick=button("Choose PDF",false).apply{contentDescription="Choose credit card statement PDF"}
+            val preview=button("View",false).apply{visibility=if(existing==null)View.GONE else View.VISIBLE}
+            val clear=button("×",false).apply{contentDescription="Remove selected statement";visibility=View.GONE}
+            fun selection(uri:Uri?){
+                if(uri==null){files.remove("statement_file");selected.text="No PDF chosen";preview.visibility=View.GONE;clear.visibility=View.GONE}
+                else{files["statement_file"]=listOf(uri);selected.text=OsrAttachmentPreview.displayName(this@MainActivity,uri);preview.visibility=View.VISIBLE;clear.visibility=View.VISIBLE}
+            }
+            pick.isEnabled=existing==null
+            pick.setOnClickListener{
+                if(merging||submitting)return@setOnClickListener
+                pendingFilePreview={picked->
+                    if(picked.size==1){
+                        val uri=picked.single()
+                        runCatching{OsrAttachmentMerge.uploadInfo(this@MainActivity,uri,"statement_file")}.onSuccess{selection(uri)}.onFailure{toast("Choose a PDF statement.")}
+                    }
+                }
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/pdf";addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)},721)
+            }
+            clear.setOnClickListener{selection(null)}
+            preview.setOnClickListener{
+                val uri=files["statement_file"]?.singleOrNull()
+                if(uri!=null)previewAttachment(OsrAttachmentPreview.displayName(this@MainActivity,uri),local=uri)
+                else if(existing!=null)previewAttachment(attachmentName(existing,"Statement.pdf"),link=existing.optString("link"),section=section,key=key,statementMonth=month,onDeleted={selected.text="Statement deleted. Close and reopen to upload a replacement.";preview.visibility=View.GONE})
+            }
+            picker.addView(pick,LinearLayout.LayoutParams(-2,dp(42)));picker.addView(selected,LinearLayout.LayoutParams(0,-2,1f))
+            picker.addView(preview,LinearLayout.LayoutParams(-2,dp(42)));picker.addView(clear,LinearLayout.LayoutParams(dp(40),dp(42)))
+            statementPanel.addView(picker);box.addView(statementPanel,LinearLayout.LayoutParams(-1,-2))
+            readers["statement_month"]={month}
         }
         if(order){
             fun numeric(f:String)=edits[f]?.text?.toString()?.let{IndianNumbers.raw(it)}?.trim()?.toDoubleOrNull()?.takeIf{it.isFinite()}?:0.0
