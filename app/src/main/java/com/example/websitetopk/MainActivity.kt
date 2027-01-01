@@ -194,19 +194,18 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
             return read(c).optString("message","Attachment deleted.")
         }finally{c.disconnect()}
     }
-    private fun uploadStatement(key:String,month:String,upload:Upload){
+    private fun uploadStatement(key:String,month:String,upload:Upload):String{
         require(OsrCreditStatements.validMonth(month))
         val c=open("/api/native/v1/records/credit_cards/statement-upload?key="+enc(key),"POST")
         try{
             val boundary="OSR"+UUID.randomUUID().toString().replace("-","")
-            c.doOutput=true;c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary);c.setChunkedStreamingMode(65536)
-            c.outputStream.buffered().use{out->
-                fun line(t:String){out.write(t.toByteArray(Charsets.UTF_8))}
-                line("--$boundary\r\nContent-Disposition: form-data; name=\"month_iso\"\r\n\r\n$month\r\n")
-                line("--$boundary\r\nContent-Disposition: form-data; name=\"statement_file\"; filename=\"${upload.filename}\"\r\nContent-Type: application/pdf\r\n\r\n")
-                out.write(upload.bytes);line("\r\n--$boundary--\r\n")
-            }
-            read(c)
+            val prefix=("--$boundary\r\nContent-Disposition: form-data; name=\"month_iso\"\r\n\r\n$month\r\n"+
+                "--$boundary\r\nContent-Disposition: form-data; name=\"statement_file\"; filename=\"${upload.filename}\"\r\nContent-Type: application/pdf\r\n\r\n").toByteArray(Charsets.UTF_8)
+            val suffix="\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+            c.doOutput=true;c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary)
+            c.setFixedLengthStreamingMode(prefix.size.toLong()+upload.bytes.size+suffix.size)
+            c.outputStream.buffered().use{out->out.write(prefix);out.write(upload.bytes);out.write(suffix)}
+            return read(c).optString("message","Statement uploaded.")
         }finally{c.disconnect()}
     }
     fun downloadStatement(key:String,month:String,destination:java.io.File){
@@ -231,7 +230,7 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
         val uploads=prepareUploads(files.filterKeys{it!="statement_file"})
         val statement=files["statement_file"]?.let{uris->
             require(section.key=="credit_cards"&&action!="delete"&&uris.size==1){"Choose one statement PDF."}
-            prepareUploads(mapOf("statement_file" to uris)).single()
+            prepareUploads(mapOf("statement_file" to uris)).single().also{u-> require(u.bytes.size>=5&&u.bytes.copyOfRange(0,5).contentEquals("%PDF-".toByteArray(Charsets.US_ASCII))){"Statement must be a PDF."} }
         }
         val month=fields["statement_month"].orEmpty()
         require(statement==null||OsrCreditStatements.validMonth(month)){"Select a statement month."}
@@ -260,7 +259,7 @@ private class OsrApi(private val activity: Activity,private val vault:OsrSession
             if(statement!=null){
                 val id=saved.optString("record_key").ifBlank{key.orEmpty()}
                 if(id.isBlank())return "Card saved. Statement not uploaded; open Edit to retry."
-                return try{uploadStatement(id,month,statement); "Card and statement saved."}
+                return try{"Card saved. "+uploadStatement(id,month,statement)}
                 catch(_:Exception){"Card saved. Statement upload not confirmed; refresh and check before retrying."}
             }
             return saved.optString("message","Saved.")
