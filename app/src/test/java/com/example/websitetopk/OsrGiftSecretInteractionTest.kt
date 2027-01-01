@@ -161,4 +161,54 @@ class OsrGiftSecretInteractionTest {
             }
         }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
     }
+    @Test fun monthlyCreditStatementPickerAndYearlyList(){
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup();val a=controller.get()
+        val vault=authorized(a)
+        try{
+            val sectionField=Class.forName("com.example.websitetopk.MainActivityKt").getDeclaredField("sections").apply{isAccessible=true}
+            val section=(sectionField.get(null) as List<*>)[5]!!
+            set(a,"active",section);set(a,"monthly",false);set(a,"chosenYear",0);set(a,"chosenMonth",0)
+            val fy=MainActivity::class.java.getDeclaredMethod("periodYear").apply{isAccessible=true}.invoke(a) as Int
+            val iso=OsrCreditStatements.iso(fy,4)
+            val statement=JSONObject().put("month",iso).put("name","fixture-statement.pdf").put("link","https://drive.google.com/open?id=fixtureFileId")
+            val record=JSONObject().put("id","42").put("bank_name","Fixture bank").put("holder_name","Fixture person").put("card_number","4321").put("card_status","Active")
+                .put("statement",JSONArray().put(statement))
+            val data=JSONObject().put("ok",true).put("metrics",JSONArray()).put("tables",JSONObject().put("credit_cards",JSONArray().put(record)))
+            set(a,"fullDashboard",true);set(a,"cacheKey",call(a,"periodKey"));set(a,"dashboard",data)
+            call(a,"showHome");val root=get(a,"root") as View
+            assertNotNull(byText(root,"Statement"));assertNotNull(byDesc(root,"Edit Credit Card"));assertNull(byText(root,"Edit"))
+            val summary=find(root){it is TextView&&it.text.toString().matches(Regex("1 / [0-9]+ months"))}!!
+            summary.performClick()
+            val list=(get(a,"sessionDialogs") as Set<*>).filterIsInstance<Dialog>().last{it.isShowing}
+            assertNotNull(byText(list.window!!.decorView,OsrCreditStatements.label(iso)))
+            assertNotNull(byDesc(list.window!!.decorView,"View statement "+OsrCreditStatements.label(iso)))
+            list.dismiss()
+            set(a,"monthly",true);set(a,"chosenMonth",0)
+            fun creditForm(key:String?,rec:JSONObject):Dialog{
+                MainActivity::class.java.declaredMethods.first{it.name=="form"&&it.parameterCount==7}.apply{isAccessible=true}
+                    .invoke(a,section,key,rec,emptyList<JSONObject>(),emptyList<JSONObject>(),emptyList<JSONObject>(),false)
+                return (get(a,"sessionDialogs") as Set<*>).filterIsInstance<Dialog>().last{it.isShowing}
+            }
+            val addForm=creditForm(null,JSONObject())
+            val picker=byDesc(addForm.window!!.decorView,"Choose credit card statement PDF")!!
+            assertTrue(picker.isEnabled)
+            picker.performClick()
+            val intent=shadowOf(a).nextStartedActivityForResult.intent
+            assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT,intent.action)
+            assertEquals("application/pdf",intent.type)
+            assertFalse(intent.getBooleanExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,false))
+            addForm.dismiss()
+            val editForm=creditForm("42",JSONObject(record.toString()).put("statements",JSONArray().put(statement)))
+            assertFalse(byDesc(editForm.window!!.decorView,"Choose credit card statement PDF")!!.isEnabled)
+            assertNotNull(byText(editForm.window!!.decorView,"Statement uploaded"))
+            editForm.dismiss()
+        }finally{vault.clear();set(a,"loggedIn",false);controller.pause().stop().destroy()}
+    }
+    @Test fun fiscalStatementMonthsAreCanonical(){
+        assertEquals("2026-04",OsrCreditStatements.iso(2026,4))
+        assertEquals("2027-01",OsrCreditStatements.iso(2026,1))
+        assertEquals("January 2027",OsrCreditStatements.label("2027-01"))
+        for(invalid in listOf("2026-00","2026-13","2026-1","2026-04-01","../2026-04"))assertFalse(OsrCreditStatements.validMonth(invalid))
+    }
+
 }

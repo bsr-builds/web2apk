@@ -62,8 +62,8 @@ internal object OsrAttachmentMerge {
         val inferred=when(ext){"pdf"->"application/pdf";"jpeg","jpg"->"image/jpeg";"png"->"image/png";"gif"->"image/gif";else->null}
         val type=declared?.takeIf{it in mimeExtensions}?:if(declared.isNullOrBlank()||declared=="application/octet-stream")inferred else null
         require(type!=null){"Upload JPG, PNG, GIF or PDF files. Other images can be merged to JPG first."}
-        require(if(field=="pdfs")type=="application/pdf" else type.startsWith("image/")){
-            if(field=="pdfs")"Choose PDF documents for PDF Files." else "Choose images for Screenshots."
+        require(if(field in setOf("pdfs","statement_file"))type=="application/pdf" else type.startsWith("image/")){
+            if(field in setOf("pdfs","statement_file"))"Choose PDF documents for PDF Files." else "Choose images for Screenshots."
         }
         val targetExt=if(type=="image/jpeg"&&ext=="jpeg")"jpeg" else mimeExtensions.getValue(type)
         val basename=raw.substringBeforeLast('.',raw).replace(Regex("[^A-Za-z0-9._-]"),"_").take(110).ifBlank{"attachment"}
@@ -203,7 +203,7 @@ internal object OsrAttachmentMerge {
     }
     fun merge(context:Context,field:String,uris:List<Uri>,direction:AttachmentLayout.Direction):Uri{
         require(uris.size in 2..MAX_FILES){"Choose at least 2 files to merge."}
-        val pdf=field=="pdfs"
+        val pdf=field in setOf("pdfs","statement_file")
         require(field in setOf("screenshots","payment_screenshots","pdfs")){"Unsupported attachment field."}
         val folder=File(root(context),UUID.randomUUID().toString())
         require(folder.mkdirs()){"Cannot create temporary attachment."}
